@@ -213,3 +213,31 @@ def test_les_passes_ne_relisent_que_la_fin_et_restent_rapides(marche):
     suivantes = (time.perf_counter() - t) / 20
     print(f"première passe {premiere:.2f} s, suivantes {suivantes * 1000:.1f} ms")
     assert all(d[3] is not None for d in marche.demandes) and suivantes < 0.3
+
+
+# Corrections de Pine apportées par DegenView 0.6.0-rc.62 : un moteur recompilé doit les garder.
+ENTETE = '//@version=6\nindicator("T")\n'
+ALERTE_R = 'if barstate.isconfirmed\n    alert(str.tostring(r), alert.freq_once_per_bar_close)\n'
+H4_PRECEDENTE = 'request.security(syminfo.tickerid, "240", close[1], lookahead=barmerge.lookahead_on)'
+
+
+@pytest.mark.parametrize(("corps", "erreur"), [
+    ("int n = na\nint x = nz(n, 1.5)\nr = x\n", "float"),
+    ("r = ta.sma(close, 5, bidon=1)\n", "bidon"),
+], ids=["nz_rend_un_float", "argument_inconnu"])
+def test_les_erreurs_de_script_sont_signalees(marche, corps, erreur):
+    marche.alertes(alerte(ENTETE + corps + ALERTE_R))
+    assert erreur in marche.passe()["status"][0]["error"]
+
+
+@pytest.mark.parametrize(("corps", "attendu"), [
+    ("nz(source, replacement) => 42\nr = nz(source=close, replacement=0)\n", "42"),
+    ('f(int k) =>\n    float v = close * k\n    request.security(syminfo.tickerid, "240", v[1], lookahead=barmerge.lookahead_on)\n'
+     f"r = f(1) - {H4_PRECEDENTE}\n", "0"),
+    ('var a = array.from(0)\nx = request.security(syminfo.tickerid, "30", array.push(a, 1))\nr = array.size(a) > 1\n', "true"),
+], ids=["fonction_du_script_avant_l_integree", "request_security_dans_une_fonction", "request_security_modifie_le_tableau"])
+def test_les_corrections_de_calcul_sont_la(marche, corps, attendu):
+    marche.alertes(alerte(ENTETE + corps + ALERTE_R))
+    assert marche.passe()["status"][0]["error"] is None
+    signaux = suit(marche, 1)
+    assert signaux and signaux[-1]["message"] == attendu
