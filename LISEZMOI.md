@@ -38,7 +38,21 @@ MetaTrader. Il se rouvre ensuite avec le bouton éclair, en haut à droite.
 
 Le serveur ne sait envoyer que des demandes de lecture : aucun ordre ne peut partir d'ici.
 
-## Recevoir les notifications sur l'iPhone
+## Rester connecté
+
+Le mot de passe du site se tape une fois par appareil : la session reste 400 jours, et chaque visite
+la prolonge. « Quitter le site », une navigation privée, l'effacement des données du navigateur ou un
+changement de mot de passe la ferment. Sur iPhone, l'application de l'écran d'accueil a sa propre
+session.
+
+## Recevoir les notifications
+
+Ce sont de vraies notifications du système (Web Push) : elles arrivent site fermé, sans compte
+développeur ni magasin d'applications. Il faut le site en **https** (ce que fait `installer.sh`).
+Active-les sur chaque appareil : bouton éclair, onglet Notifications, « Activer sur cet appareil »,
+puis « Envoyer une notification d'essai ».
+
+### iPhone et iPad
 
 Il faut iOS 16.4 au minimum ; iOS 18 ou plus est conseillé.
 
@@ -46,11 +60,23 @@ Il faut iOS 16.4 au minimum ; iOS 18 ou plus est conseillé.
    l'ouvrir comme app web, laisse cette option activée : un simple marque-page ne reçoit rien.
 2. Ouvre DegenView Web depuis la nouvelle icône et entre de nouveau le mot de passe : l'application installée
    ne partage pas la session de Safari.
-3. Bouton éclair, onglet Notifications, « Activer sur cet appareil ».
-4. Touche « Envoyer une notification d'essai ».
+3. Active les notifications depuis cette application.
 
 Si les graphiques ne s'ouvrent pas depuis l'icône, regarde-les dans Safari : le panneau, les alertes et
 les notifications marchent quand même depuis l'icône.
+
+### Android
+
+Ouvre le site dans Chrome, Edge, Firefox ou Samsung Internet et active les notifications. « Installer
+l'application » est facultatif. Si les alertes tardent, retire la restriction de batterie du
+navigateur dans les réglages du téléphone.
+
+### Ordinateur (Windows, macOS, Linux)
+
+Chrome, Edge, Firefox ou Safari 16 au minimum. Les notifications du navigateur doivent aussi être
+autorisées dans les réglages du système. Chrome et Edge doivent rester lancés (l'option « applications
+en arrière-plan » suffit) ; une alerte arrivée pendant qu'ils sont fermés s'affiche à la réouverture,
+pendant 24 heures.
 
 ## Créer des alertes
 

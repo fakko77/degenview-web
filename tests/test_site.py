@@ -217,3 +217,12 @@ def test_le_module_livre_seulement_compresse(monde, tmp_path):
         assert c.get("/pkg-abc/n.wasm", headers={"accept-encoding": "identity"}).status_code == 404
         assert c.get("/pkg-abc/m.wasm", headers={"accept-encoding": "br, gzip"}).content.startswith(b"\0asm")
         assert c.get("/..%2fd/cle").status_code == 404
+
+
+def test_la_session_survit_au_retour_sur_le_telephone_et_se_prolonge(monde):
+    with monde() as c:
+        r = c.post("/api/entrer", json={"mot_de_passe": MOT})
+        pose = r.headers["set-cookie"].lower()
+        assert "samesite=lax" in pose and f"max-age={400 * 86400}" in pose
+        visite = c.get("/")
+        assert visite.status_code == 200 and "degenview_web_session=" in visite.headers["set-cookie"]

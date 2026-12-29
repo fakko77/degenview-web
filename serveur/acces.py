@@ -11,7 +11,8 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
 COOKIE = "degenview_web_session"
-DUREE_S = 180 * 86400
+# La durée la plus longue que les navigateurs gardent, repartie à chaque visite.
+DUREE_S = 400 * 86400
 # Essais ratés permis par adresse, puis pour tout le site, sur un quart d'heure.
 ESSAIS_ADRESSE = 8
 ESSAIS_SITE = 60
@@ -61,6 +62,9 @@ class Acces:
         if not hmac.compare_digest(hashlib.sha256(mot_de_passe.encode()).digest(), self._mot):
             self._rates.append((time.time(), adresse))
             return None
+        return self.nouvelle_session()
+
+    def nouvelle_session(self) -> str:
         corps = f"{int(time.time()) + DUREE_S}.{secrets.token_hex(8)}"
         return f"{corps}.{self._signe(corps)}"
 

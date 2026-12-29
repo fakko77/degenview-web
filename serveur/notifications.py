@@ -32,6 +32,11 @@ SERVICES = (
 )
 
 
+# Un téléphone éteint ou sans réseau reçoit encore l'alerte pendant une journée ; au-delà elle n'a
+# plus d'intérêt.
+DUREE_DE_GARDE_S = 24 * 3600
+
+
 def _b64(octets: bytes) -> str:
     return base64.urlsafe_b64encode(octets).rstrip(b"=").decode()
 
@@ -103,7 +108,7 @@ class Notifications:
                 data=message,
                 vapid_private_key=self._cle,
                 vapid_claims={"sub": self.contact},
-                ttl=3600,
+                ttl=DUREE_DE_GARDE_S,
                 headers={"Urgency": "high"},
                 timeout=10,
             )
@@ -116,8 +121,9 @@ class Notifications:
             journal.warning("push non envoyé : %s", erreur)
             return 0
 
-    async def envoie(self, titre: str, texte: str, etiquette: str = "", lien: str = "/") -> int:
-        """Envoie à tous les appareils, avec trois tentatives. Rend le nombre de réussites."""
+    async def envoie(self, titre: str, texte: str, etiquette: str = "", lien: str = "/", a: str = "") -> int:
+        """Envoie à tous les appareils (ou au seul abonnement `a`), avec trois tentatives. Rend le
+        nombre de réussites."""
         message = json.dumps(
             {"titre": titre[:120], "texte": texte[:900], "etiquette": etiquette, "lien": lien}, ensure_ascii=False
         )
@@ -135,5 +141,6 @@ class Notifications:
                 await asyncio.sleep(2 * 3**essai)
             return False
 
-        envois = [un(abonnement) for abonnement in list(self.abonnements.values())]
+        cibles = [x for x in list(self.abonnements.values()) if not a or x["endpoint"] == a]
+        envois = [un(abonnement) for abonnement in cibles]
         return sum(await asyncio.gather(*envois)) if envois else 0

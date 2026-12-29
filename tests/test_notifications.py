@@ -74,7 +74,7 @@ async def test_l_appareil_dechiffre_le_message_et_la_signature_est_valable(servi
     assert await n.envoie("EURUSD passe au-dessus de 1.10000", "résistance\nCours : 1.10012", "prix-1") == 1
     entetes, corps = service.recus[0]
     entetes = {k.lower(): v for k, v in entetes.items()}
-    assert entetes["content-encoding"] == "aes128gcm" and entetes["urgency"] == "high" and entetes["ttl"] == "3600"
+    assert entetes["content-encoding"] == "aes128gcm" and entetes["urgency"] == "high" and entetes["ttl"] == "86400"
     clair = json.loads(http_ece.decrypt(corps, private_key=cle, auth_secret=secret, version="aes128gcm"))
     assert clair == {"titre": "EURUSD passe au-dessus de 1.10000", "texte": "résistance\nCours : 1.10012", "etiquette": "prix-1", "lien": "/"}
     # VAPID : le jeton est signé par la clé que l'appareil a reçue en s'abonnant.
@@ -114,3 +114,12 @@ async def test_deux_alertes_de_suite_ont_chacune_un_jeton_valable(service, tmp_p
     n.abonne(appareil(service, "/deux")[2], "PC")
     assert await n.envoie("1", "x") == 2 and await n.envoie("2", "x") == 2
     assert len(service.recus) == 4
+
+
+async def test_l_essai_ne_vise_que_l_appareil_qui_le_demande(service, tmp_path, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    n = cree(tmp_path)
+    _, _, un = appareil(service, "/un")
+    n.abonne(un, "iPhone")
+    n.abonne(appareil(service, "/deux")[2], "PC")
+    assert await n.envoie("essai", "x", a=un["endpoint"]) == 1 and len(service.recus) == 1

@@ -6,7 +6,7 @@ self.addEventListener("push", (e) => {
   try { m = e.data.json(); } catch { m = { texte: e.data ? e.data.text() : "" }; }
   // iOS coupe l'abonnement d'un site qui reçoit un message sans rien afficher : toujours montrer.
   e.waitUntil(self.registration.showNotification(m.titre || "DegenView Web", {
-    body: m.texte || "", tag: m.etiquette || undefined, icon: "/icone-192.png", badge: "/icone-192.png",
+    body: m.texte || "", tag: m.etiquette || undefined, icon: "/icone-192.png", badge: "/badge-96.png", vibrate: [200, 100, 200],
     lang: "fr", data: { lien: m.lien || "/" }, renotify: Boolean(m.etiquette),
   }));
 });
@@ -16,5 +16,18 @@ self.addEventListener("notificationclick", (e) => {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     if (pages.length) return pages[0].focus();
     return self.clients.openWindow(new URL(e.notification.data?.lien || "/", self.location.origin).href);
+  })());
+});
+// Le navigateur renouvelle parfois l'abonnement de lui-même : sans ceci, les alertes s'arrêteraient
+// sans rien dire jusqu'à la prochaine visite du site.
+self.addEventListener("pushsubscriptionchange", (e) => {
+  e.waitUntil((async () => {
+    const cle = e.oldSubscription?.options.applicationServerKey;
+    const nouveau = e.newSubscription
+      || (cle && await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: cle }));
+    if (!nouveau) return;
+    const envoie = (chemin, corps) => fetch(chemin, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps) });
+    await envoie("/api/push/abonner", { abonnement: nouveau.toJSON(), appareil: "Abonnement renouvelé" });
+    if (e.oldSubscription) await envoie("/api/push/desabonner", { adresse: e.oldSubscription.endpoint });
   })());
 });

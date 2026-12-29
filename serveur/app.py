@@ -45,7 +45,7 @@ ENTETES = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
 # Ce qu'un navigateur doit pouvoir lire avant d'être entré : la page d'entrée et l'icône.
-LIBRES = {"/entrer", "/api/entrer", "/manifest.webmanifest", "/icone-180.png", "/icone-192.png", "/icone-512.png", "/sante"}
+LIBRES = {"/entrer", "/api/entrer", "/manifest.webmanifest", "/icone-180.png", "/icone-192.png", "/icone-512.png", "/badge-96.png", "/sante"}
 MAX_CORPS = 48 * 1024 * 1024
 
 
@@ -169,9 +169,16 @@ async def entrer(requete: Request) -> Response:
         await asyncio.sleep(0.5)
         return refus(401, "Mot de passe incorrect.")
     reponse = JSONResponse({"ok": True})
-    local = requete.url.hostname in ("localhost", "127.0.0.1")
-    reponse.set_cookie(COOKIE, cookie, max_age=DUREE_S, httponly=True, secure=not local, samesite="strict", path="/")
+    pose_session(requete, reponse, cookie)
     return reponse
+
+
+def pose_session(requete: Request, reponse: Response, cookie: str) -> None:
+    local = requete.url.hostname in ("localhost", "127.0.0.1")
+    # « lax » et non « strict » : sur téléphone, revenir au site depuis une autre application, un lien
+    # ou une notification n'envoie pas un cookie strict, et le mot de passe était redemandé. Les envois
+    # venus d'un autre site restent sans cookie, et leur origine est refusée (voir Garde).
+    reponse.set_cookie(COOKIE, cookie, max_age=DUREE_S, httponly=True, secure=not local, samesite="lax", path="/")
 
 
 async def sortir(requete: Request) -> Response:
@@ -303,8 +310,9 @@ async def push_desabonne(requete: Request) -> Response:
 
 
 async def push_essai(requete: Request) -> Response:
+    corps = await corps_json(requete)
     recus = await service(requete).notifications.envoie(
-        "DegenView Web", "Les notifications fonctionnent sur cet appareil.", "essai"
+        "DegenView Web", "Les notifications fonctionnent sur cet appareil.", "essai", a=str(corps.get("adresse") or "")
     )
     return JSONResponse({"recus": recus})
 
@@ -374,7 +382,12 @@ async def fichier(requete: Request) -> Response:
     else:
         if not await run_in_threadpool(voulu.is_file):
             return refus(404, "Page introuvable.")
-    return FileResponse(voulu, media_type=genre, headers=entetes)
+    reponse = FileResponse(voulu, media_type=genre, headers=entetes)
+    # Chaque ouverture du site prolonge la session : on ne retape le mot de passe qu'après une longue
+    # absence.
+    if chemin == "index.html" and s.acces.valide(requete.cookies.get(COOKIE)):
+        pose_session(requete, reponse, s.acces.nouvelle_session())
+    return reponse
 
 
 # --- assemblage ----------------------------------------------------------------------------------

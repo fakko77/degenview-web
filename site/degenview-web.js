@@ -184,16 +184,53 @@ const possible = "serviceWorker" in navigator && "PushManager" in globalThis && 
 const octets = (texte) => Uint8Array.from(atob(texte.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const abonnement = async () => (possible ? (await (await navigator.serviceWorker.ready).pushManager.getSubscription()) : null);
 
+const android = /Android/.test(navigator.userAgent);
+function nomAppareil() {
+  const ua = navigator.userAgent;
+  const systeme = iphone ? (/iPad|Macintosh/.test(ua) ? "iPad" : "iPhone")
+    : android ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "Mac" : /Linux|CrOS/.test(ua) ? "Linux" : "Appareil";
+  const navigateur = /Edg\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet"
+    : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "";
+  return `${systeme} ${navigateur}`.trim();
+}
+
+// Chrome et Edge (Android et PC) proposent d'installer le site comme une application.
+let installation = null;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installation = e; $("notifs-installer").hidden = false; });
+addEventListener("appinstalled", () => { installation = null; $("notifs-installer").hidden = true; });
+$("notifs-installer").onclick = async () => { await installation?.prompt(); installation = null; $("notifs-installer").hidden = true; };
+
+// Abonne l'appareil, ou confirme au serveur l'abonnement qu'il a déjà. Refait celui qui a été pris
+// avec une autre clé : un serveur réinstallé ne pourrait plus rien lui envoyer.
+async function inscrit() {
+  const { cle } = await api("/api/push");
+  const inscription = await navigator.serviceWorker.ready;
+  const voulue = octets(cle);
+  let abo = await inscription.pushManager.getSubscription();
+  const ancienne = abo?.options.applicationServerKey;
+  if (ancienne && new Uint8Array(ancienne).join() !== voulue.join()) { await abo.unsubscribe(); abo = null; }
+  abo ||= await inscription.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: voulue });
+  await api("/api/push/abonner", { abonnement: abo.toJSON(), appareil: nomAppareil() });
+}
+// À chaque visite : le serveur a pu perdre ou retirer l'abonnement pendant que l'appareil le croit actif.
+async function reconfirme() {
+  if (possible && Notification.permission === "granted" && await abonnement()) await inscrit();
+}
+
 async function litNotifs() {
   const zone = $("notifs-etat"), actif = await abonnement();
   $("notifs-iphone").hidden = !(iphone && !installe);
+  $("notifs-android").hidden = !android;
+  $("notifs-pc").hidden = iphone || android;
   $("notifs-activer").hidden = !!actif || !possible || (iphone && !installe);
   $("notifs-essai").hidden = $("notifs-couper").hidden = !actif;
   zone.dataset.etat = actif ? "bon" : "";
   if (actif) zone.textContent = "Notifications actives sur cet appareil.";
   else if (iphone && !installe) zone.textContent = "Pas encore actives.";
   else if (!possible) zone.textContent = "Ce navigateur ne reçoit pas de notifications.";
-  else if (Notification.permission === "denied") zone.textContent = "Notifications refusées : autorise-les dans les réglages de l'appareil.";
+  else if (Notification.permission === "denied") zone.textContent = iphone
+    ? "Notifications refusées : Réglages, Notifications, DegenView Web, puis autorise-les."
+    : "Notifications refusées : touche l'icône à gauche de l'adresse, puis autorise les notifications.";
   else zone.textContent = "Pas encore actives sur cet appareil.";
 }
 const signaleErreur = (texte) => { $("notifs-erreur").textContent = texte; $("notifs-erreur").hidden = !texte; };
@@ -202,17 +239,14 @@ $("notifs-activer").onclick = async () => {
   try {
     // Le téléphone n'accepte la demande que dans la suite directe du toucher.
     if ((await Notification.requestPermission()) !== "granted") throw new Error("L'autorisation n'a pas été donnée.");
-    const { cle } = await api("/api/push");
-    const inscription = await navigator.serviceWorker.ready;
-    const abo = await inscription.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: octets(cle) });
-    await api("/api/push/abonner", { abonnement: abo.toJSON(), appareil: iphone ? "iPhone" : navigator.userAgent.slice(0, 60) });
+    await inscrit();
   } catch (e) { signaleErreur(e.message); }
   await litNotifs();
 };
 $("notifs-essai").onclick = async () => {
   signaleErreur("");
   try {
-    const { recus } = await api("/api/push/essai", {});
+    const { recus } = await api("/api/push/essai", { adresse: (await abonnement())?.endpoint || "" });
     if (!recus) signaleErreur("Le service de notification n'a pas accepté l'envoi. Coupe puis réactive.");
   } catch (e) { signaleErreur(e.message); }
 };
@@ -259,6 +293,8 @@ $("sortir").onclick = async () => { await api("/api/sortir", {}); location.href 
 // --- départ ------------------------------------------------------------------------------------
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+// Sans attendre DegenView : les notifications ne dépendent pas de lui.
+reconfirme().catch((e) => console.warn("notifications :", e.message));
 demarre()
   .then(() => litBroker())
   .then((e) => { if (e && !e.connected && !e.connecting && !e.retenu) ouvre("broker"); })
