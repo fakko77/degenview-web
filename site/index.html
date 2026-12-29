@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>DegenView Web</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0f1013">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DegenView Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icone-192.png">
+<link rel="apple-touch-icon" href="/icone-180.png">
+<link rel="stylesheet" href="/degenview-web.css">
+</head>
+<body>
+<div id="cadre"><canvas id="canvas"></canvas></div>
+<div id="attente" role="status">
+  <img src="/icone-192.png" alt="" width="72" height="72">
+  <p id="attente-texte">Chargement…</p>
+  <progress id="attente-barre" max="100" value="0"></progress>
+  <div id="attente-choix" hidden>
+    <button id="attente-encore" type="button">Réessayer</button>
+    <button id="attente-panneau" type="button">Broker, notifications, alertes</button>
+  </div>
+</div>
+
+<div id="voile" hidden></div>
+<section id="panneau" role="dialog" aria-modal="true" aria-labelledby="titre-panneau" hidden>
+  <header>
+    <h1 id="titre-panneau">DegenView Web</h1>
+    <button id="fermer" type="button" aria-label="Fermer">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <nav role="tablist">
+    <button role="tab" data-onglet="broker" aria-selected="true">Broker</button>
+    <button role="tab" data-onglet="notifs" aria-selected="false">Notifications</button>
+    <button role="tab" data-onglet="alertes" aria-selected="false">Alertes</button>
+  </nav>
+
+  <div class="page" id="page-broker">
+    <p id="broker-etat" class="etat"></p>
+    <form id="broker-form" autocomplete="on">
+      <h2>Connectez-vous à un compte de trading existant</h2>
+      <label>Login
+        <input name="login" inputmode="numeric" pattern="[0-9]*" autocomplete="username" required>
+      </label>
+      <label>Mot de passe
+        <input name="mot_de_passe" type="password" autocomplete="current-password" required>
+      </label>
+      <p class="aide">Le mot de passe investisseur suffit : il lit les cours et ne peut passer aucun ordre.</p>
+      <label>Serveur
+        <input name="serveur" list="serveurs" value="VantageInternational-Demo" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+        <datalist id="serveurs"><option value="VantageInternational-Demo"></datalist>
+      </label>
+      <label id="champ-adresse" hidden>Adresse du terminal web MT5 de ton broker
+        <input name="adresse" type="url" placeholder="https://…/terminal" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </label>
+      <label class="case"><input name="retenir" type="checkbox" checked> Rester connecté, même après un redémarrage du serveur</label>
+      <p id="broker-erreur" class="erreur" role="alert" hidden></p>
+      <button class="principal" type="submit">Se connecter</button>
+    </form>
+    <button id="broker-quitter" class="discret" type="button" hidden>Se déconnecter du broker</button>
+  </div>
+
+  <div class="page" id="page-notifs" hidden>
+    <p id="notifs-etat" class="etat"></p>
+    <div id="notifs-iphone" hidden>
+      <h2>Sur iPhone, installe d'abord le site</h2>
+      <ol>
+        <li>Dans Safari, touche le bouton Partager.</li>
+        <li>Choisis «&nbsp;Sur l'écran d'accueil&nbsp;». Si l'iPhone propose de l'ouvrir comme app web, laisse l'option activée, puis touche «&nbsp;Ajouter&nbsp;».</li>
+        <li>Ouvre DegenView Web depuis cette nouvelle icône et reviens ici.</li>
+      </ol>
+    </div>
+    <button id="notifs-activer" class="principal" type="button">Activer sur cet appareil</button>
+    <button id="notifs-essai" type="button" hidden>Envoyer une notification d'essai</button>
+    <button id="notifs-couper" class="discret" type="button" hidden>Couper sur cet appareil</button>
+    <p id="notifs-erreur" class="erreur" role="alert" hidden></p>
+  </div>
+
+  <div class="page" id="page-alertes" hidden>
+    <p class="aide">Crée tes alertes dans DegenView. Le serveur les surveille ensuite jour et nuit, même site fermé.</p>
+    <ul id="alertes-liste"></ul>
+    <h2>Derniers signaux</h2>
+    <ul id="alertes-journal"></ul>
+  </div>
+
+  <footer>
+    <button id="sortir" class="discret" type="button">Quitter le site</button>
+    <a href="/licence.html" target="_blank" rel="noopener">DegenView, licence GPL-3.0</a>
+  </footer>
+</section>
+<script type="module" src="/degenview-web.js"></script>
+</body>
+</html>

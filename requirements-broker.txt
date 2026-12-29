@@ -1,0 +1,3 @@
+# À installer avec --no-deps : la bibliothèque demande une ancienne version de cryptography, alors
+# qu'elle marche avec celle de requirements.txt (vérifié par tests/test_broker.py).
+mt5-web-client==1.1.0

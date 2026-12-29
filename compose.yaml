@@ -1,0 +1,41 @@
+name: degenview-web
+
+services:
+  degenview-web:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Apple et Google veulent une adresse où joindre l'expéditeur des notifications.
+      DEGENVIEW_CONTACT: ${DEGENVIEW_CONTACT:-https://${DEGENVIEW_DOMAINE:-localhost}}
+    volumes:
+      - donnees:/donnees
+    # Seulement depuis la machine elle-même : de l'extérieur, tout passe par Caddy en https.
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - degenview-web
+    environment:
+      DEGENVIEW_DOMAINE: ${DEGENVIEW_DOMAINE:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificats:/data
+
+volumes:
+  donnees:
+  certificats:

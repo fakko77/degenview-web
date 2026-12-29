@@ -1,0 +1,14 @@
+# Réglages et mots de passe : ne jamais publier
+.env
+.env.*
+
+# Données du serveur et sauvegardes (identifiants du broker)
+/donnees/
+/sauvegarde/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

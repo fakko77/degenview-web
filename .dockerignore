@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!requirements-broker.txt
+!serveur
+!moteur
+!site
+**/__pycache__

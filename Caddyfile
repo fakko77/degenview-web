@@ -1,0 +1,5 @@
+# Caddy demande et renouvelle tout seul le certificat https du domaine.
+{$DEGENVIEW_DOMAINE} {
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy degenview-web:8080
+}

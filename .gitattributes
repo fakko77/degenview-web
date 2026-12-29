@@ -1,0 +1,7 @@
+# Les scripts tournent sous Linux : garder les fins de ligne LF
+* text=auto eol=lf
+*.wasm binary
+*.br binary
+*.gz binary
+*.xz binary
+*.png binary
