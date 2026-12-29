@@ -28,7 +28,8 @@ TradingView :
 | Menu | Alertes, replay, annuler, réglages, objets, Market Flow, portefeuille, Pine Studio… |
 
 La barre du haut garde le symbole, l'unité de temps et le type de graphique ; elle défile avec le
-doigt pour le reste.
+doigt pour le reste. Un téléphone tenu en paysage reste en mode téléphone, et un appui sur un outil
+de dessin à plusieurs variantes ouvre sa liste.
 
 ## Démarrer
 
