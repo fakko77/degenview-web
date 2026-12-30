@@ -1,0 +1,64 @@
+//@version=6
+// Zones où le prix a fait demi-tour plusieurs fois. Une zone sous le prix est un support, au-dessus une
+// résistance.
+indicator("Supports et résistances", overlay = true, max_boxes_count = 100)
+
+int   cotes     = input.int(8, "Bougies de chaque côté d'un sommet", minval = 2, maxval = 50)
+float largeur   = input.float(0.5, "Largeur d'une zone, en ATR", minval = 0.05, step = 0.05)
+int   touches   = input.int(2, "Touches au minimum", minval = 1, maxval = 20)
+int   combien   = input.int(5, "Zones affichées de chaque côté du prix", minval = 1, maxval = 20)
+int   memoire   = input.int(60, "Zones gardées en mémoire", minval = 5, maxval = 200)
+color cSupport  = input.color(color.new(color.green, 80), "Support")
+color cResiste  = input.color(color.new(color.red, 80), "Résistance")
+
+type Zone
+    float prix
+    int   touches
+    int   debut
+
+float atr = ta.atr(14)
+var array<Zone> zones = array.new<Zone>()
+
+note(float prix, int barre) =>
+    Zone proche = na
+    for z in zones
+        if math.abs(z.prix - prix) <= largeur * atr and (na(proche) or math.abs(z.prix - prix) < math.abs(proche.prix - prix))
+            proche := z
+    if na(proche)
+        zones.push(Zone.new(prix, 1, barre))
+        if zones.size() > memoire
+            zones.shift()
+    else
+        proche.prix := (proche.prix * proche.touches + prix) / (proche.touches + 1)
+        proche.touches += 1
+
+float sommet = ta.pivothigh(high, cotes, cotes)
+float creux = ta.pivotlow(low, cotes, cotes)
+if not na(sommet) and not na(atr)
+    note(sommet, bar_index - cotes)
+if not na(creux) and not na(atr)
+    note(creux, bar_index - cotes)
+
+var array<box> dessins = array.new<box>()
+
+// Les `combien` zones les plus proches du prix d'un côté.
+dessine(bool dessous) =>
+    array<float> loin = array.new<float>()
+    for z in zones
+        if z.touches >= touches and (z.prix <= close) == dessous
+            loin.push(math.abs(z.prix - close))
+    if loin.size() > 0
+        loin.sort()
+        float limite = loin.get(math.min(combien, loin.size()) - 1)
+        for z in zones
+            if z.touches >= touches and (z.prix <= close) == dessous and math.abs(z.prix - close) <= limite
+                string nom = (dessous ? "Support" : "Résistance") + " ×" + str.tostring(z.touches)
+                color teinte = dessous ? cSupport : cResiste
+                dessins.push(box.new(z.debut, z.prix + largeur * atr / 2, bar_index, z.prix - largeur * atr / 2, border_color = color.new(teinte, 50), bgcolor = teinte, extend = extend.right, text = nom, text_size = size.small, text_color = color.new(color.gray, 20), text_halign = text.align_right))
+
+if barstate.islast
+    for d in dessins
+        d.delete()
+    dessins.clear()
+    dessine(true)
+    dessine(false)

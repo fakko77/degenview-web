@@ -1,0 +1,9 @@
+//@version=6
+indicator("Moyenne mobile", overlay = true)
+int    longueur = input.int(200, "Longueur", minval = 1)
+string genre    = input.string("Exponentielle", "Type", options = ["Exponentielle", "Simple", "Pondérée"])
+float  origine  = input.source(close, "Source")
+float exponentielle = ta.ema(origine, longueur)
+float simple = ta.sma(origine, longueur)
+float ponderee = ta.wma(origine, longueur)
+plot(genre == "Simple" ? simple : genre == "Pondérée" ? ponderee : exponentielle, "Moyenne", color.orange)

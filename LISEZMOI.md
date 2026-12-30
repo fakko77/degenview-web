@@ -87,6 +87,53 @@ pendant 24 heures.
 Le serveur surveille les alertes jour et nuit, site fermé, et envoie une seule notification par signal.
 L'onglet Alertes du panneau montre ce qu'il surveille et les derniers signaux.
 
+## Scanner de set-ups
+
+Bouton éclair, puis « Scanner de set-ups » (ou l'adresse du site suivie de `/scanner`). Pour chaque
+actif, le tableau montre :
+
+- **la note** : la part des critères remplis, chacun compté avec son poids. Elle dit où en est le
+  set-up, pas ses chances de gagner ;
+- **les critères** validés, en formation et manquants, avec leur détail, comme « à 0,4 ATR de
+  « Support ×3 » » (l'ATR est l'amplitude moyenne d'une bougie) ;
+- **« Ouvrir »** : l'actif s'affiche dans DegenView, toujours dans le même onglet, avec les indicateurs
+  du graphique que tu regardais.
+
+Un critère en formation compte pour une partie de son poids. C'est un signal de la bougie en cours, qui
+peut encore disparaître, ou un prix qui s'approche d'une zone.
+
+### Régler le scan
+
+L'onglet Réglages contient les unités de temps (4 au plus), les actifs (200 au plus, un par un ou par
+dossier du broker) et les indicateurs. Chaque indicateur a ses réglages Pine et ses critères, avec leur
+poids. « Tester » montre ce qu'il dit et dessine sur un actif, et l'avis de chaque critère, avant
+d'enregistrer.
+
+### Ajouter un indicateur
+
+Prends-en un dans la liste fournie, choisis un de tes scripts de Pine Studio, ou colle son code. Donne-lui
+ensuite un ou plusieurs critères :
+
+| Critère | Ce qu'il cherche |
+| --- | --- |
+| Signal | Une `alertcondition()`, une flèche ou une `alert()` : divergence, croisement |
+| Zone | Le prix dans un cadre dessiné par le script, ou proche : support, order block |
+| Courbe | Le prix proche d'une courbe, au-delà, ou du bon côté : bande de Bollinger, moyenne |
+| Valeur | Une courbe au-dessus ou en dessous d'un seuil : RSI sous 30 |
+
+Pour une zone, le scanner lit le texte du cadre : indique les mots qui veulent dire achat et ceux qui
+veulent dire vente. « Tester » liste les textes que ton script écrit.
+
+### Ce qu'il fait, et ne fait pas
+
+- Il recalcule à chaque clôture de bougie. Page ouverte, il recalcule aussi la bougie en cours, toutes
+  les 60 secondes au départ. Entre deux calculs, les distances suivent le prix en direct.
+- Le premier passage prend de quelques secondes à quelques minutes, selon le nombre d'actifs et la
+  longueur des scripts. Les suivants ne calculent que les bougies nouvelles.
+- Il n'envoie pas de notification : pour cela, crée une alerte.
+- Tes réglages et tes scripts restent sur ton serveur, dans `/donnees/scanner.json`. « Exporter » en
+  fait un fichier que « Importer » relit.
+
 ## À savoir
 
 - Seuls les symboles de ton broker sont surveillés par le serveur. Une alerte sur Binance ou Yahoo ne

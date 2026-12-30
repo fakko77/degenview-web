@@ -38,6 +38,7 @@ def monde(tmp_path, monkeypatch):
     site.mkdir()
     (site / "index.html").write_text("accueil")
     (site / "entrer.html").write_text("entrée")
+    (site / "scanner.html").write_text("scanner")
     (site / "degenview-web.js").write_text("page")
     (site / "pkg-abc").mkdir()
     (site / "pkg-abc" / "m.wasm").write_bytes(b"\0asm" + b"0" * 5000)
@@ -61,9 +62,10 @@ def test_rien_n_est_lisible_sans_mot_de_passe(monde):
     with monde() as c:
         assert c.get("/").headers["location"] == "/entrer"
         assert c.get("/entrer").text == "entrée"
-        for chemin in ("/pkg-abc/m.wasm", "/index.html", "/api/broker", "/api/alertes", "/relay/config"):
+        assert c.get("/scanner").headers["location"] == "/entrer?vers=scanner"
+        for chemin in ("/pkg-abc/m.wasm", "/index.html", "/scanner.html", "/api/broker", "/api/alertes", "/api/scanner", "/api/scanner/config", "/relay/config"):
             assert c.get(chemin).status_code == 401, chemin
-        for chemin in ("/broker/state", "/broker/bars", "/api/broker/connexion", "/sync/v1/fetch", "/relay/http", "/alertes/etat", "/api/push/abonner"):
+        for chemin in ("/broker/state", "/broker/bars", "/api/broker/connexion", "/sync/v1/fetch", "/relay/http", "/alertes/etat", "/api/push/abonner", "/api/scanner/config", "/api/scanner/script", "/api/scanner/apercu"):
             assert c.post(chemin, json={}).status_code == 401, chemin
         with pytest.raises(WebSocketDisconnect):
             with c.websocket_connect("/relay/ws?url=wss://ws.okx.com/x", headers={"origin": "https://degenview-web.test"}):
@@ -217,6 +219,37 @@ def test_le_module_livre_seulement_compresse(monde, tmp_path):
         assert c.get("/pkg-abc/n.wasm", headers={"accept-encoding": "identity"}).status_code == 404
         assert c.get("/pkg-abc/m.wasm", headers={"accept-encoding": "br, gzip"}).content.startswith(b"\0asm")
         assert c.get("/..%2fd/cle").status_code == 404
+
+
+def test_la_page_du_scanner_lit_et_enregistre_sa_configuration(monde):
+    with monde() as c:
+        entre(c)
+        page = c.get("/scanner")
+        assert page.text == "scanner" and "degenview_web_session=" in page.headers["set-cookie"]
+        etat = c.get("/api/scanner").json()
+        assert (etat["connecte"], etat["moteur"], etat["lignes"], etat["criteres"]) == (False, False, [], 3)
+        reponse = c.get("/api/scanner/config")
+        assert (reponse.headers["content-encoding"], reponse.headers["cache-control"]) == ("gzip", "no-store")
+        lue = reponse.json()
+        config = lue["config"]
+        assert config["actifs"] is None and len(config["indicateurs"]) == 3 and len(lue["modeles"]) == 8
+        config["actifs"] = ["EURUSD"]
+        # Un essai vérifie sans enregistrer.
+        assert c.post("/api/scanner/config?essai=1", json={**config, "bougies": 1}).json()["bougies"] == 300
+        assert c.get("/api/scanner/config").json()["config"]["actifs"] is None
+        assert c.post("/api/scanner/config", json=config).json()["config"] == config
+        refus = c.post("/api/scanner/config", json={**config, "unites": ["7m"]})
+        assert refus.status_code == 400 and refus.json()["detail"] == "Choisis au moins une unité de temps."
+        for corps in ("pas du json", "[1]"):
+            assert c.post("/api/scanner/config", content=corps, headers={"content-type": "application/json"}).status_code == 400
+        assert c.post("/api/scanner/config", json=config, headers={"origin": "https://mechant.test"}).status_code == 403
+        # Sans moteur, ou sans broker, la page l'apprend en clair.
+        assert "moteur" in c.post("/api/scanner/script", json={"modele": "rsi"}).json()["detail"]
+        assert c.post("/api/scanner/script", json={"fiche": "script.absent"}).json()["detail"] == "Ce script est introuvable."
+        assert c.post("/api/scanner/apercu", json={"modele": "rsi", "actif": "EURUSD", "unite": "1h"}).status_code == 409
+    with monde() as c:
+        entre(c)
+        assert c.get("/api/scanner/config").json()["config"] == config
 
 
 def test_la_session_survit_au_retour_sur_le_telephone_et_se_prolonge(monde):

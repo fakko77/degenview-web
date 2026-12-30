@@ -145,7 +145,12 @@ class Broker:
         self.prix: dict[str, Prix] = {}
         self._noms: dict[int, str] = {}
         self._series: dict[tuple[str, str], Serie] = {}
+        # La dernière clôture lue de chaque symbole, qui donne leur échelle à ses ticks quand aucune
+        # série n'est gardée ici.
+        self._reperes: dict[str, float] = {}
         self._suivis: set[str] = set()
+        # Ceux que le scanner écoute : leurs prix arrivent sans qu'une page les ait demandés.
+        self._ecoutes: set[str] = set()
         self._abonnement = asyncio.Lock()
         self._ecoute: list[Callable[[str, Prix], None]] = []
         self._veille: asyncio.Task | None = None
@@ -244,14 +249,15 @@ class Broker:
             }
         self.serveur, self.hote, self.compte = serveur, hote, login
         self._vu()
-        if self._suivis:
-            await self._abonne(set(self._suivis))
+        if self._suivis | self._ecoutes:
+            await self._abonne(self._suivis | self._ecoutes)
         journal.info("connecté à %s : %d symboles", serveur, len(self.symboles))
 
     async def deconnexion(self) -> None:
         self._identifiants = None
         await self._ferme()
         self.symboles = {}
+        self._reperes.clear()
         self.serveur = ""
         self.erreur = ""
 
@@ -342,7 +348,7 @@ class Broker:
             if serie and serie.bougies:
                 return serie.bougies[-1][4]
         avant = self.prix.get(nom)
-        return avant.bid if avant else 0.0
+        return avant.bid if avant else self._reperes.get(nom, 0.0)
 
     def _applique(self, nom: str, prix: Prix) -> None:
         """Fait vivre la dernière bougie de chaque série entre deux lectures (MT5 trace le bid)."""
@@ -368,6 +374,15 @@ class Broker:
         self._suivis.add(nom)
         self.symboles[nom]["visible"] = True
         return True
+
+    async def ecoute_les_prix(self, noms: set[str]) -> None:
+        """S'abonne aux prix de symboles dont une bougie a déjà été lue, sans rien garder d'autre."""
+        client = self._exige()
+        abonnes = self._suivis | self._ecoutes if client._subscribed_ids else set()
+        nouveaux = {nom for nom in noms - abonnes if nom in self.symboles and self._derniere_cloture(nom) > 0}
+        if nouveaux:
+            await self._abonne(nouveaux)
+            self._ecoutes |= nouveaux
 
     async def _abonne(self, noms: set[str]) -> None:
         client = self.client
@@ -410,6 +425,33 @@ class Broker:
         if jusqua is not None:
             liste = [b for b in liste if b[0] <= jusqua]
         return liste[-nombre:]
+
+    async def parcourt(self, nom: str, unite: str, nombre: int, depuis: int | None = None) -> list[Bougie]:
+        """Comme `bougies`, sans rien garder : le scanner lit des dizaines de symboles et son moteur a
+        sa propre copie de leur histoire. Avec `depuis`, seulement les bougies ouvertes à partir de là."""
+        self._exige()
+        if nom not in self.symboles:
+            return []
+        if unite in PLIAGE:
+            source, minutes = PLIAGE[unite]
+            facteur = minutes // MINUTES[source]
+            fines = await self.parcourt(nom, source, (nombre + 1) * facteur, depuis)
+            return plie(fines, minutes * 60)[-nombre:]
+        if unite not in MINUTES:
+            raise Refus(f"Unité de temps inconnue : {unite}")
+        gardee = self._series.get((nom, unite))
+        if gardee and len(gardee.bougies) >= nombre:
+            lues = await self.bougies(nom, unite, nombre)
+        elif depuis is not None:
+            lues = await self._lit(nom, unite, depuis, int(time.time()) + AVANCE_S)
+        else:
+            serie = Serie()
+            await self._rafraichit(nom, unite, serie)
+            await self._remonte(nom, unite, serie, max(1, min(int(nombre), MAX_BOUGIES)), None)
+            lues = serie.bougies[-nombre:]
+        if lues:
+            self._reperes[nom] = lues[-1][4]
+        return lues if depuis is None else [b for b in lues if b[0] >= depuis]
 
     async def _lit(self, nom: str, unite: str, de: int, a: int) -> list[Bougie]:
         """Les bougies ouvertes entre `de` et `a`. Si le broker en rend moins que demandé, la suite

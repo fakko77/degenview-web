@@ -14,7 +14,9 @@ self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   e.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    if (pages.length) return pages[0].focus();
+    // Le graphique plutôt que le scanner, s'ils sont ouverts tous les deux.
+    const page = pages.find((p) => new URL(p.url).pathname === "/") || pages[0];
+    if (page) return page.focus();
     return self.clients.openWindow(new URL(e.notification.data?.lien || "/", self.location.origin).href);
   })());
 });

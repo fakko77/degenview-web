@@ -82,6 +82,8 @@ async function demarre() {
   $("attente-texte").textContent = "Ouverture…";
   await module.start($("canvas"), undefined, appareil);
   $("attente").hidden = true;
+  degenview = module;
+  for (const [actif, unite] of demandes.splice(0)) degenview.open_market(actif, unite);
   // Safari garde en mémoire les ouvriers d'une page quittée, et toute la page avec eux : on les congédie.
   let partie = false;
   const revient = () => { if (partie && !document.hidden) location.reload(); };
@@ -136,6 +138,34 @@ for (const type of ["keydown", "keyup", "keypress", "paste", "copy", "cut"]) {
     e.stopPropagation();
   });
 }
+
+// --- scanner -----------------------------------------------------------------------------------
+
+// La page du scanner retrouve celle-ci par son nom, ou par le canal si elle a été ouverte à part.
+globalThis.name = "degenview";
+let degenview = null, enPanne = false;
+const demandes = [], cettePage = crypto.randomUUID(), canal = new BroadcastChannel("degenview-web");
+const annonce = (type) => canal.postMessage({ type, page: cettePage });
+function ouvreActif(actif, unite) {
+  if (!$("panneau").hidden) ferme();
+  if (degenview) degenview.open_market(actif, unite); else demandes.push([actif, unite]);
+}
+globalThis.dvWebOuvreActif = ouvreActif;
+canal.onmessage = ({ data }) => {
+  if (data.type === "present ?" && !enPanne) annonce("present");
+  if (data.type === "ouvre" && data.page === cettePage) ouvreActif(data.actif, data.unite);
+};
+annonce("present");
+addEventListener("pagehide", () => annonce("parti"));
+$("vers-scanner").onclick = (evenement) => {
+  // Sur téléphone et dans l'application installée, il n'y a qu'une page : le lien la remplace.
+  if (matchMedia("(pointer: coarse)").matches || installe || evenement.ctrlKey || evenement.metaKey || evenement.shiftKey) return;
+  evenement.preventDefault();
+  ferme();
+  const fenetre = globalThis.open("", "degenview-scanner");
+  if (fenetre?.location.pathname === "/scanner") fenetre.focus();
+  else if (fenetre) fenetre.location.href = "/scanner";
+};
 
 // --- broker ------------------------------------------------------------------------------------
 
@@ -293,6 +323,12 @@ $("sortir").onclick = async () => { await api("/api/sortir", {}); location.href 
 // --- départ ------------------------------------------------------------------------------------
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+// Un lien du scanner : l'actif s'ouvre dès que DegenView est prêt, et une seule fois.
+const lien = new URLSearchParams(location.search);
+if (lien.get("actif")) {
+  ouvreActif(lien.get("actif"), lien.get("unite") || "1h");
+  history.replaceState(null, "", "/");
+}
 // Sans attendre DegenView : les notifications ne dépendent pas de lui.
 reconfirme().catch((e) => console.warn("notifications :", e.message));
 demarre()
@@ -300,6 +336,8 @@ demarre()
   .then((e) => { if (e && !e.connected && !e.connecting && !e.retenu) ouvre("broker"); })
   .catch((e) => {
     console.error(e);
+    enPanne = true;
+    annonce("parti");
     // Un module abîmé dans la réserve empêcherait toute ouverture : on le reprendra au serveur.
     if (e instanceof WebAssembly.CompileError) globalThis.caches?.delete("degenview");
     echec(`DegenView n'a pas pu démarrer : ${e.message || e}`);

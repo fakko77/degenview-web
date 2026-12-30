@@ -46,7 +46,7 @@
     b.disabled = true; e.textContent = "";
     try {
       const r = await fetch("/api/entrer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mot_de_passe: document.getElementById("m").value }) });
-      if (r.ok) { location.href = "/"; return; }
+      if (r.ok) { location.href = new URLSearchParams(location.search).get("vers") === "scanner" ? "/scanner" : "/"; return; }
       e.textContent = (await r.json()).detail;
     } catch { e.textContent = "Le serveur ne répond pas."; }
     b.disabled = false;

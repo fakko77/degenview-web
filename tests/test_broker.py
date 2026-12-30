@@ -79,6 +79,31 @@ async def test_le_prix_suit_les_ticks_et_la_derniere_bougie_aussi(broker, termin
     assert not await broker.suit("INCONNU")
 
 
+@pytest.mark.parametrize("unite", ["M30", "H2", "D1"])
+async def test_le_scanner_lit_les_memes_bougies_sans_rien_garder(broker, unite):
+    lues = await broker.parcourt("GBPUSD", unite, 700)
+    assert ("GBPUSD", unite) not in broker._series and len(lues) == 700
+    suite = await broker.parcourt("GBPUSD", unite, 700, lues[-5][0])
+    assert [b[0] for b in suite] == [b[0] for b in lues[-5:]] and suite[:-1] == lues[-5:-1]
+    # La dernière vit encore : elle n'est pas comparée.
+    assert (await broker.bougies("GBPUSD", unite, 700))[:-1] == lues[:-1]
+    assert await broker.parcourt("INCONNU", unite, 10) == []
+
+
+async def test_le_scanner_ecoute_les_prix_a_travers_une_coupure(broker, terminal):
+    await broker.ecoute_les_prix({"XAUUSD", "INCONNU"})
+    assert broker._ecoutes == set()  # aucune bougie lue : l'échelle de ses ticks n'est pas connue
+    await broker.parcourt("XAUUSD", "H1", 50)
+    await broker.ecoute_les_prix({"XAUUSD"})
+    terminal.forces["XAUUSD"] = 2700.55
+    await attend(lambda: broker.prix.get("XAUUSD") and broker.prix["XAUUSD"].bid == 2700.55)
+    avant = broker.client
+    await terminal.coupe()
+    await attend(lambda: broker.en_ligne and broker.client is not avant, 15)
+    terminal.forces["XAUUSD"] = 2600.25
+    await attend(lambda: broker.prix["XAUUSD"].bid == 2600.25)
+
+
 async def test_une_coupure_se_repare_toute_seule(broker, terminal):
     await broker.suit("EURUSD")
     avant = broker.client

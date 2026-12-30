@@ -1,0 +1,9 @@
+//@version=6
+indicator("Bandes de Bollinger", overlay = true)
+int   longueur = input.int(20, "Longueur", minval = 2)
+float ecarts   = input.float(2.0, "Écarts-types", minval = 0.1, step = 0.1)
+float origine  = input.source(close, "Source")
+[milieu, haute, basse] = ta.bb(origine, longueur, ecarts)
+plot(haute, "Bande haute", color.rgb(76, 141, 255))
+plot(milieu, "Moyenne", color.gray)
+plot(basse, "Bande basse", color.rgb(76, 141, 255))

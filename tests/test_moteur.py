@@ -79,9 +79,15 @@ def croisements(bougies, longueur=20):
     return {bougies[i][0] for i in range(longueur, len(bougies)) if clotures[i] > sma[i] and clotures[i - 1] <= sma[i - 1]}
 
 
+@pytest.fixture(scope="session")
+def module_compile(tmp_path_factory):
+    """Où le moteur garde sa version compilée : une seule compilation pour tous les tests."""
+    return tmp_path_factory.mktemp("moteur")
+
+
 @pytest.fixture
-def marche(tmp_path):
-    return Marche(tmp_path)
+def marche(module_compile):
+    return Marche(module_compile)
 
 
 def suit(marche, heures, pas=45):

@@ -1,4 +1,5 @@
-"""Le serveur DegenView Web : le site DegenView, la connexion au broker, la synchronisation et les alertes.
+"""Le serveur DegenView Web : le site DegenView, la connexion au broker, la synchronisation, les alertes et le
+scanner.
 
 Se lance avec `python -m serveur`. Réglages par variables d'environnement (voir `exemple.env`).
 """
@@ -17,17 +18,20 @@ from pathlib import Path
 import httpx
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
-from . import relais
+from . import modeles, reglages_scan, relais
 from .acces import COOKIE, DUREE_S, Acces, Coffre
 from .alertes import Alertes
 from .broker import Broker, ConnexionEnCours, PasConnecte, Refus
 from .moteur import Moteur
 from .notifications import Notifications
+from .scanner import Scanner
 from .synchro import Synchro
 from .terminal_web import AdresseInconnue, Annuaire, MauvaisServeur
 
@@ -81,16 +85,19 @@ class Service:
         else:
             journal.warning("moteur des scripts absent (%s) : seules les alertes de prix marchent", reglages.moteur)
         self.alertes = Alertes(reglages.donnees / "alertes.db", self.broker, self.notifications, fabrique)
+        self.scanner = Scanner(reglages.donnees, self.broker, self.synchro, fabrique)
         self._compte = reglages.donnees / "broker"
         self._reprise: asyncio.Task | None = None
 
     async def demarre(self) -> None:
         self.alertes.demarre()
+        self.scanner.demarre()
         self._reprise = asyncio.create_task(self._reprend())
 
     async def arrete(self) -> None:
         if self._reprise:
             self._reprise.cancel()
+        await self.scanner.arrete()
         await self.alertes.arrete()
         await self.broker._ferme()
         await self.http.aclose()
@@ -317,6 +324,65 @@ async def push_essai(requete: Request) -> Response:
     return JSONResponse({"recus": recus})
 
 
+# --- scanner -------------------------------------------------------------------------------------
+
+
+async def scanner_etat(requete: Request) -> Response:
+    return JSONResponse(await service(requete).scanner.etat())
+
+
+async def scanner_config(requete: Request) -> Response:
+    scanner = service(requete).scanner
+    if requete.method == "GET":
+        return JSONResponse(scanner.config_page())
+    try:
+        recue = await corps_json(requete)
+        # Un fichier importé se relit d'abord, sans rien enregistrer.
+        return JSONResponse(reglages_scan.propre(recue) if "essai" in requete.query_params else scanner.regle(recue))
+    except json.JSONDecodeError:
+        raise
+    except ValueError as erreur:
+        return refus(400, str(erreur))
+
+
+def script_demande(scanner: Scanner, corps: dict) -> str:
+    """Le script dont parle la page : le sien, un modèle du site, ou un script de Pine Studio."""
+    trouve = str(corps.get("source") or "") or modeles.source(str(corps.get("modele") or ""))
+    trouve = trouve or scanner.script(str(corps.get("fiche") or ""))
+    if not trouve:
+        raise Refus("Ce script est introuvable.")
+    return trouve
+
+
+async def scanner_script(requete: Request) -> Response:
+    """Un script, ses réglages, et ce qu'il sait dire."""
+    scanner, corps = service(requete).scanner, await corps_json(requete)
+    try:
+        source = script_demande(scanner, corps)
+        return JSONResponse({"source": source, **await scanner.decrit(source)})
+    except Refus as erreur:
+        return refus(422, str(erreur))
+
+
+async def scanner_apercu(requete: Request) -> Response:
+    """Ce qu'un script dit et dessine maintenant sur un actif."""
+    scanner, corps = service(requete).scanner, await corps_json(requete)
+    regles = corps.get("regles")
+    try:
+        return JSONResponse(await scanner.apercu(
+            script_demande(scanner, corps), corps.get("reglages") or {}, str(corps.get("actif") or ""),
+            str(corps.get("unite") or ""), regles if isinstance(regles, list) else [],
+        ))
+    except PasConnecte:
+        return refus(409, "Connecte ton compte de trading.")
+    except ConnexionEnCours:
+        return refus(425, "Connexion au broker en cours.")
+    except TimeoutError:
+        return refus(504, "Le broker met trop de temps à répondre.")
+    except Refus as erreur:
+        return refus(422, str(erreur))
+
+
 # --- autres marchés et synchronisation -----------------------------------------------------------
 
 
@@ -357,8 +423,8 @@ mimetypes.add_type("text/javascript", ".js")
 async def fichier(requete: Request) -> Response:
     s = service(requete)
     chemin = requete.path_params.get("chemin", "") or "index.html"
-    if chemin == "entrer":
-        chemin = "entrer.html"
+    if chemin in ("entrer", "scanner"):
+        chemin += ".html"
     racine = s.reglages.site.resolve()
     voulu = (racine / chemin).resolve()
     if not voulu.is_relative_to(racine):
@@ -385,7 +451,7 @@ async def fichier(requete: Request) -> Response:
     reponse = FileResponse(voulu, media_type=genre, headers=entetes)
     # Chaque ouverture du site prolonge la session : on ne retape le mot de passe qu'après une longue
     # absence.
-    if chemin == "index.html" and s.acces.valide(requete.cookies.get(COOKIE)):
+    if chemin in ("index.html", "scanner.html") and s.acces.valide(requete.cookies.get(COOKIE)):
         pose_session(requete, reponse, s.acces.nouvelle_session())
     return reponse
 
@@ -431,6 +497,8 @@ class Garde:
             return None
         if chemin == "/":
             return RedirectResponse("/entrer", 302)
+        if chemin == "/scanner":
+            return RedirectResponse("/entrer?vers=scanner", 302)
         return refus(401, "Entre d'abord le mot de passe du site.")
 
 
@@ -441,6 +509,10 @@ async def erreur_interne(requete: Request, erreur: Exception) -> Response:
 
 async def mauvaise_requete(requete: Request, erreur: Exception) -> Response:
     return refus(400, "Requête illisible.")
+
+
+# Le tableau du scanner se relit toutes les quelques secondes, et ses lignes se ressemblent beaucoup.
+COMPRESSE = [Middleware(GZipMiddleware, minimum_size=2000, compresslevel=5)]
 
 
 def cree(reglages: Reglages | None = None, avant=None) -> Starlette:
@@ -472,6 +544,10 @@ def cree(reglages: Reglages | None = None, avant=None) -> Starlette:
             Route("/api/push/abonner", push_abonne, methods=["POST"]),
             Route("/api/push/desabonner", push_desabonne, methods=["POST"]),
             Route("/api/push/essai", push_essai, methods=["POST"]),
+            Route("/api/scanner", scanner_etat, middleware=COMPRESSE),
+            Route("/api/scanner/config", scanner_config, methods=["GET", "POST"], middleware=COMPRESSE),
+            Route("/api/scanner/script", scanner_script, methods=["POST"]),
+            Route("/api/scanner/apercu", scanner_apercu, methods=["POST"]),
             Route("/relay/http", relais_http, methods=["POST"]),
             Route("/relay/config", relais_config),
             WebSocketRoute("/relay/ws", relais_ws),

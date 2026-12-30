@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Scanner · DegenView Web</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0f1013">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DegenView Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icone-192.png">
+<link rel="apple-touch-icon" href="/icone-180.png">
+<link rel="stylesheet" href="/scanner.css">
+</head>
+<body>
+<header id="tete">
+  <h1>Scanner</h1>
+  <nav aria-label="Pages du scanner">
+    <a href="#setups" data-vue="setups">Set-ups</a>
+    <a href="#reglages" data-vue="reglages">Réglages</a>
+  </nav>
+  <a id="retour" class="bouton" href="/">DegenView</a>
+</header>
+
+<main>
+  <section id="setups" aria-labelledby="etat">
+    <div id="filtres">
+      <input id="cherche" type="search" placeholder="Chercher un actif" aria-label="Chercher un actif" autocomplete="off" spellcheck="false">
+      <select id="sens" aria-label="Sens du set-up">
+        <option value="meilleur">Meilleur sens</option>
+        <option value="achat">Achat</option>
+        <option value="vente">Vente</option>
+        <option value="deux">Achat et vente</option>
+      </select>
+      <select id="mini" aria-label="Note minimum">
+        <option value="0">Toutes les notes</option>
+        <option value="25">25 % et plus</option>
+        <option value="50">50 % et plus</option>
+        <option value="75">75 % et plus</option>
+        <option value="100">Set-ups complets</option>
+      </select>
+      <p id="etat" role="status">Chargement…</p>
+    </div>
+    <div id="avis" hidden></div>
+    <table id="table" hidden>
+      <thead>
+        <tr>
+          <th scope="col" aria-sort="none"><button type="button" data-tri="actif">Actif</button></th>
+          <th scope="col">Sens</th>
+          <th scope="col" aria-sort="descending"><button type="button" data-tri="note">Set-up</button></th>
+          <th scope="col">Critères validés</th>
+          <th scope="col">En formation</th>
+          <th scope="col">Manquants</th>
+          <th scope="col"><span class="cache">Ouvrir</span></th>
+        </tr>
+      </thead>
+      <tbody id="lignes"></tbody>
+    </table>
+    <p id="vide" class="vide" hidden></p>
+    <p class="aide pied">La note est la part des critères remplis, chacun compté avec son poids. Elle dit où en est le set&#8209;up, pas ses chances de gagner. ATR&nbsp;: l'amplitude moyenne des dernières bougies.</p>
+  </section>
+
+  <section id="reglages" hidden></section>
+</main>
+
+<div id="barre" hidden>
+  <p>Réglages modifiés, pas encore enregistrés.</p>
+  <button id="annuler" type="button">Annuler</button>
+  <button id="enregistrer" class="principal" type="button">Enregistrer</button>
+</div>
+<p id="mot" role="status" hidden></p>
+<script type="module" src="/scanner.js"></script>
+</body>
+</html>

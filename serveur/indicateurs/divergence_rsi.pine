@@ -1,0 +1,100 @@
+//@version=6
+// Divergence entre le prix et le RSI. Dite deux fois : « en formation » dès que le deuxième sommet se
+// dessine, puis confirmée quand assez de bougies l'ont suivi.
+indicator("Divergence RSI", overlay = false, max_lines_count = 200)
+
+string G_RSI = "RSI"
+int   longueur  = input.int(14, "Longueur", minval = 2, group = G_RSI)
+float origine   = input.source(close, "Source", group = G_RSI)
+
+string G_SOM = "Sommets et creux"
+int   avant     = input.int(5, "Bougies avant le sommet", minval = 2, maxval = 50, group = G_SOM)
+int   apres     = input.int(2, "Bougies après pour confirmer", minval = 1, maxval = 20, group = G_SOM, tooltip = "Plus il y en a, plus la confirmation est sûre et tardive. La divergence « en formation » ne les attend pas.")
+int   ecartMin  = input.int(5, "Écart minimal, en bougies", minval = 1, group = G_SOM)
+int   ecartMax  = input.int(60, "Écart maximal, en bougies", minval = 2, maxval = 300, group = G_SOM)
+int   compares  = input.int(3, "Sommets précédents comparés", minval = 1, maxval = 10, group = G_SOM)
+bool  nette     = input.bool(true, "Ligne dégagée entre les deux sommets", group = G_SOM, tooltip = "Refuse une divergence dont le RSI traverse la ligne.")
+
+string G_EXC = "Excès du RSI"
+bool  avecExces = input.bool(true, "Exiger un excès", group = G_EXC, tooltip = "Au moins un des deux sommets au-delà du seuil.")
+float haut      = input.float(70, "Surachat", minval = 50, maxval = 100, group = G_EXC)
+float bas       = input.float(30, "Survente", minval = 0, maxval = 50, group = G_EXC)
+
+float rsi = ta.rsi(origine, longueur)
+
+// Les sommets sont lus sur la courbe et le prix multipliés par `sens` : un creux est un sommet renversé.
+type Sommet
+    int   barre
+    float valeur
+    float prix
+
+// L'extrême du prix autour du sommet du RSI : les deux tombent rarement sur la même bougie.
+extreme(int sens, int recul) =>
+    float trouve = na
+    for i = math.max(recul - 2, 0) to recul + 2
+        float p = sens > 0 ? high[i] : -low[i]
+        trouve := na(trouve) ? p : math.max(trouve, p)
+    trouve
+
+excede(int sens, float valeur) =>
+    sens > 0 ? valeur >= haut : -valeur <= bas
+
+degagee(float courbe, Sommet a, Sommet b) =>
+    bool libre = true
+    int ecart = b.barre - a.barre
+    int recul = bar_index - b.barre
+    for i = 1 to ecart - 1
+        float ligne = b.valeur + (a.valeur - b.valeur) * i / ecart
+        if courbe[recul + i] > ligne + 0.5
+            libre := false
+            break
+    libre
+
+// Le sommet précédent avec lequel `b` diverge : prix plus haut, RSI plus bas.
+divergent(int sens, float courbe, array<Sommet> connus, Sommet b) =>
+    Sommet trouve = na
+    int nombre = connus.size()
+    if nombre > 0
+        for i = nombre - 1 to math.max(nombre - compares, 0)
+            Sommet a = connus.get(i)
+            int ecart = b.barre - a.barre
+            if ecart >= ecartMin and ecart <= ecartMax and b.prix > a.prix and b.valeur < a.valeur
+                bool exces = excede(sens, a.valeur) or excede(sens, b.valeur)
+                if (not avecExces or exces) and (not nette or degagee(courbe, a, b))
+                    trouve := a
+                    break
+    trouve
+
+suit(int sens) =>
+    var array<Sommet> connus = array.new<Sommet>()
+    float courbe = sens * rsi
+    int recul = -ta.highestbars(courbe, avant + apres + 1)
+    bool forme = false
+    bool confirme = false
+    if not na(recul) and bar_index > longueur + avant + apres
+        Sommet b = Sommet.new(bar_index - recul, courbe[recul], extreme(sens, recul))
+        Sommet a = recul <= apres ? divergent(sens, courbe, connus, b) : na
+        if recul == apres
+            confirme := not na(a)
+            if confirme
+                line.new(a.barre, sens * a.valeur, b.barre, sens * b.valeur, color = sens > 0 ? color.red : color.green, width = 2)
+            connus.push(b)
+            if connus.size() > 12
+                connus.shift()
+        else
+            forme := not na(a)
+    [forme, confirme]
+
+[baisseForme, baisseSure] = suit(1)
+[hausseForme, hausseSure] = suit(-1)
+
+plot(rsi, "RSI", color.rgb(76, 141, 255))
+hline(haut, "Surachat", color.new(color.gray, 40))
+hline(bas, "Survente", color.new(color.gray, 40))
+plotshape(hausseSure ? bas - 8 : na, "Haussière", shape.triangleup, location.absolute, color.green, size = size.tiny)
+plotshape(baisseSure ? haut + 8 : na, "Baissière", shape.triangledown, location.absolute, color.red, size = size.tiny)
+
+alertcondition(hausseSure, "Divergence haussière", "{{ticker}} {{interval}} : divergence haussière du RSI")
+alertcondition(baisseSure, "Divergence baissière", "{{ticker}} {{interval}} : divergence baissière du RSI")
+alertcondition(hausseForme, "Divergence haussière en formation", "{{ticker}} {{interval}} : divergence haussière en formation")
+alertcondition(baisseForme, "Divergence baissière en formation", "{{ticker}} {{interval}} : divergence baissière en formation")

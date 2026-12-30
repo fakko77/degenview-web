@@ -13,7 +13,7 @@ import logging
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from importlib.metadata import version
 from pathlib import Path
 
@@ -21,6 +21,8 @@ import wasmtime
 
 journal = logging.getLogger("degenview-web.moteur")
 MEMOIRE_MAX = 1536 * 1024 * 1024
+# Les alertes et le scanner ont chacun leur moteur : un seul compile le module, les autres le relisent.
+_COMPILATION = threading.Lock()
 
 Bougies = Callable[[str, str, int, int | None], list[tuple]]
 
@@ -35,7 +37,8 @@ class Moteur:
         self._heure = heure
         self._verrou = threading.Lock()
         self._machine = wasmtime.Engine()
-        self._module = self._charge(fichier, cache)
+        with _COMPILATION:
+            self._module = self._charge(fichier, cache)
         self.derniere_ligne = ""
         self.demarre()
 
@@ -112,3 +115,24 @@ class Moteur:
         if "error" in reponse:
             raise ValueError(reponse["error"])
         return reponse
+
+    def memoire(self) -> int:
+        """Ce que le module occupe, en octets. À demander depuis le fil qui l'appelle."""
+        with self._verrou:
+            return self._memoire.data_len(self._magasin)
+
+
+async def presente(demande: Callable[[dict], Awaitable[dict]], broker) -> None:
+    """Donne à un moteur les symboles du broker et son horloge : à refaire quand le broker change."""
+    symboles = list(broker.symboles.values())
+    await demande({"op": "markets", "symbols": symboles})
+    paire = next((s for s in ("EURUSD", "GBPUSD", "USDJPY") if s in broker.symboles), None) or next(
+        (s["name"] for s in symboles if s["base"] and s["name"].startswith("EURUSD")), None
+    ) or next((s["name"] for s in symboles if s["base"]), None)
+    heures, tick = [], None
+    if paire:
+        heures = [b[0] for b in await broker.bougies(paire, "H1", 9000)]
+        vu = broker.prix.get(paire)
+        tick = vu.temps if vu else None
+    horloge = await demande({"op": "clock", "hours": heures, "tick": tick, "now_ms": int(time.time() * 1000)})
+    journal.info("horloge du broker : %s", horloge.get("clock"))

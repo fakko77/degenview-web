@@ -1,0 +1,98 @@
+//@version=6
+// Order block : la dernière bougie contraire avant une cassure de structure. Quand une clôture le
+// traverse, il change de camp et devient un breaker, jusqu'à la clôture de l'autre côté.
+indicator("Order blocks et breakers", overlay = true, max_boxes_count = 200)
+
+int   cotes    = input.int(5, "Bougies de chaque côté d'un sommet", minval = 2, maxval = 50)
+float elan     = input.float(1.0, "Élan de la cassure, en ATR", minval = 0, step = 0.25, tooltip = "Distance minimale entre l'order block et la clôture qui casse la structure.")
+int   combien  = input.int(6, "Zones gardées par camp", minval = 1, maxval = 30)
+bool  breakers = input.bool(true, "Garder les breakers")
+color cHausse  = input.color(color.new(color.teal, 78), "Haussier")
+color cBaisse  = input.color(color.new(color.orange, 78), "Baissier")
+
+type Bloc
+    float haut
+    float bas
+    int   sens
+    bool  breaker
+    box   dessin
+
+float atr = ta.atr(14)
+var array<Bloc> blocs = array.new<Bloc>()
+
+nom(Bloc b) =>
+    (b.breaker ? "Breaker " : "OB ") + (b.sens > 0 ? "haussier" : "baissier")
+
+peint(Bloc b) =>
+    color teinte = b.sens > 0 ? cHausse : cBaisse
+    b.dessin.set_bgcolor(teinte)
+    b.dessin.set_border_color(color.new(teinte, 40))
+    b.dessin.set_text(nom(b))
+
+ajoute(int recul, int sens) =>
+    box d = box.new(bar_index - recul, high[recul], bar_index, low[recul], text_size = size.small, text_color = color.new(color.gray, 10), text_halign = text.align_right)
+    Bloc b = Bloc.new(high[recul], low[recul], sens, false, d)
+    peint(b)
+    blocs.push(b)
+    int siens = 0
+    for i = blocs.size() - 1 to 0
+        Bloc ancien = blocs.get(i)
+        if ancien.sens == sens
+            siens += 1
+            if siens > combien
+                ancien.dessin.delete()
+                blocs.remove(i)
+
+// La dernière bougie contraire depuis `debut`, celle qui va le plus loin contre le mouvement.
+contraire(int debut, int sens) =>
+    int trouve = na
+    for i = 1 to math.min(bar_index - debut + 1, 100)
+        bool contre = sens > 0 ? close[i] < open[i] : close[i] > open[i]
+        if contre and (na(trouve) or (sens > 0 ? low[i] < low[trouve] : high[i] > high[trouve]))
+            trouve := i
+    trouve
+
+var float dernierHaut = na
+var int barreHaut = na
+var float dernierBas = na
+var int barreBas = na
+float sommet = ta.pivothigh(high, cotes, cotes)
+float creux = ta.pivotlow(low, cotes, cotes)
+if not na(sommet)
+    dernierHaut := sommet
+    barreHaut := bar_index - cotes
+if not na(creux)
+    dernierBas := creux
+    barreBas := bar_index - cotes
+
+bool nouveauHaussier = false
+bool nouveauBaissier = false
+if not na(dernierHaut) and close > dernierHaut
+    int i = contraire(barreHaut, 1)
+    if not na(i) and close - high[i] >= elan * atr
+        ajoute(i, 1)
+        nouveauHaussier := true
+    dernierHaut := na
+if not na(dernierBas) and close < dernierBas
+    int i = contraire(barreBas, -1)
+    if not na(i) and low[i] - close >= elan * atr
+        ajoute(i, -1)
+        nouveauBaissier := true
+    dernierBas := na
+
+if blocs.size() > 0
+    for i = blocs.size() - 1 to 0
+        Bloc b = blocs.get(i)
+        bool traverse = b.sens > 0 ? close < b.bas : close > b.haut
+        if traverse and (b.breaker or not breakers)
+            b.dessin.delete()
+            blocs.remove(i)
+        else
+            if traverse
+                b.breaker := true
+                b.sens := -b.sens
+                peint(b)
+            b.dessin.set_right(bar_index)
+
+alertcondition(nouveauHaussier, "Nouvel OB haussier", "{{ticker}} {{interval}} : nouvel order block haussier")
+alertcondition(nouveauBaissier, "Nouvel OB baissier", "{{ticker}} {{interval}} : nouvel order block baissier")

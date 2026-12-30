@@ -31,6 +31,17 @@ La barre du haut garde le symbole, l'unité de temps et le type de graphique ; e
 doigt pour le reste. Un téléphone tenu en paysage reste en mode téléphone, et un appui sur un outil
 de dessin à plusieurs variantes ouvre sa liste.
 
+## Scanner de set-ups
+
+La page `/scanner` (bouton éclair, « Scanner de set-ups ») fait tourner des indicateurs Pine sur les
+actifs que tu choisis. Elle montre pour chacun une note en %, les critères validés, en formation et
+manquants, et un bouton pour ouvrir l'actif dans DegenView.
+
+Huit indicateurs sont fournis : divergence RSI, supports et résistances, order blocks et breakers,
+bandes de Bollinger, RSI, stochastique, MACD et moyenne mobile. Les tiens s'ajoutent depuis la page et
+restent dans le dossier de données de ton serveur. Le mode d'emploi est dans
+[LISEZMOI.md](LISEZMOI.md#scanner-de-set-ups).
+
 ## Démarrer
 
 ```bash
@@ -50,9 +61,9 @@ notifications et les alertes sont expliquées dans [LISEZMOI.md](LISEZMOI.md).
 
 | Dossier | Contenu |
 | --- | --- |
-| `serveur/` | Le serveur Python : accès, broker, alertes, notifications, synchronisation |
+| `serveur/` | Le serveur Python : accès, broker, alertes, scanner, notifications, synchronisation |
 | `site/` | Le site compilé (WebAssembly) et les pages autour |
-| `moteur/` | Le moteur des alertes de script |
+| `moteur/` | Le moteur Pine des alertes de script et du scanner |
 | `tests/` | Les tests du serveur et un faux terminal MT5 |
 | `degenview-source.tar.xz` | Le code source de DegenView tel que modifié ici |
 

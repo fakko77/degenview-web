@@ -31,6 +31,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 #panneau h1 { font-size: 18px; margin: 0; }
 #panneau h2 { font-size: 15px; margin: 18px 0 10px; }
 #fermer { width: 44px; height: 44px; display: grid; place-items: center; background: none; border: 0; color: var(--doux); cursor: pointer; }
+#vers-scanner { display: flex; align-items: center; justify-content: space-between; min-height: 46px; margin: 4px 20px 8px; padding: 0 12px 0 14px;
+  border: 1px solid var(--trait); border-radius: 8px; background: var(--champ); color: var(--texte); font-size: 15px; text-decoration: none; }
 nav { display: flex; padding: 0 12px; border-bottom: 1px solid var(--trait); }
 nav button { flex: 1; min-height: 44px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--doux);
   font: inherit; font-size: 15px; cursor: pointer; }

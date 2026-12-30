@@ -1,0 +1,7 @@
+//@version=6
+indicator("RSI")
+int   longueur = input.int(14, "Longueur", minval = 2)
+float origine  = input.source(close, "Source")
+plot(ta.rsi(origine, longueur), "RSI", color.rgb(76, 141, 255))
+hline(70)
+hline(30)

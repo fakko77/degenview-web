@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .broker import Broker, PasConnecte, Prix
-from .moteur import Moteur, Panne
+from .moteur import Moteur, Panne, presente
 from .notifications import Notifications
 
 journal = logging.getLogger("degenview-web.alertes")
@@ -453,18 +453,7 @@ class Alertes:
             self._moteur = await self._boucle.run_in_executor(self._fil, self._fabrique, self._bougies)
             self._session_vue = None
         if self._session_vue != self.broker.session:
-            symboles = list(self.broker.symboles.values())
-            await self._demande({"op": "markets", "symbols": symboles})
-            paire = next((s for s in ("EURUSD", "GBPUSD", "USDJPY") if s in self.broker.symboles), None) or next(
-                (s["name"] for s in symboles if s["base"] and s["name"].startswith("EURUSD")), None
-            ) or next((s["name"] for s in symboles if s["base"]), None)
-            heures, tick = [], None
-            if paire:
-                heures = [b[0] for b in await self.broker.bougies(paire, "H1", 9000)]
-                vu = self.broker.prix.get(paire)
-                tick = vu.temps if vu else None
-            horloge = await self._demande({"op": "clock", "hours": heures, "tick": tick, "now_ms": maintenant_ms()})
-            journal.info("horloge du broker : %s", horloge.get("clock"))
+            await presente(self._demande, self.broker)
             self._session_vue, self._scripts_changes = self.broker.session, True
         if self._scripts_changes:
             self._scripts_changes = False
