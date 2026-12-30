@@ -102,17 +102,50 @@ actif, le tableau montre :
 Un critère en formation compte pour une partie de son poids. C'est un signal de la bougie en cours, qui
 peut encore disparaître, ou un prix qui s'approche d'une zone.
 
+### Tester le scan en backtest
+
+Lance le replay dans DegenView : le tableau passe à sa date et le suit, en lecture comme bougie par
+bougie. Mets les deux fenêtres côte à côte, car un navigateur arrête le replay d'un onglet caché.
+
+- Le tableau ne connaît que ce qui était connu à cette date. Une bougie de 4 heures alors en cours, par
+  exemple, est refaite avec les bougies plus petites déjà fermées.
+- Le tableau dit l'heure de la dernière clôture, et le replay l'heure d'ouverture de la même bougie : 13:00
+  d'un côté et 12:00 de l'autre, en 1 heure, c'est le même moment.
+- « Ouvrir » affiche l'actif en replay, à la même date.
+- Sans replay, le bouton « Backtest » du tableau ouvre la même barre : une date à choisir, et ◀ ▶ pour
+  passer d'une bougie à l'autre. « Revenir au direct » en sort.
+- Le premier tableau demande un calcul complet. Ensuite, un pas en avant ne calcule que les bougies
+  nouvelles. Un retour à une date pas encore vue recalcule tout.
+- Un indicateur qui redessine son passé le redessine aussi ici, comme il l'aurait fait en direct.
+
 ### Régler le scan
 
 L'onglet Réglages contient les unités de temps (4 au plus), les actifs (200 au plus, un par un ou par
-dossier du broker) et les indicateurs. Chaque indicateur a ses réglages Pine et ses critères, avec leur
-poids. « Tester » montre ce qu'il dit et dessine sur un actif, et l'avis de chaque critère, avant
-d'enregistrer.
+dossier du broker) et les indicateurs. Rien ne change avant « Enregistrer ».
+
+### Régler un indicateur
+
+Le scanner fait tourner le code Pine de chaque indicateur tel qu'il est écrit. Sa fiche montre tous ses
+réglages, rangés comme dans DegenView :
+
+- une flèche à côté d'un réglage changé le ramène à la valeur du script. « Modifiés seulement » les
+  montre tous ;
+- « Prendre ceux du graphique » copie les réglages du même indicateur sur un de tes graphiques, quand
+  DegenView est ouvert à côté ;
+- « Dupliquer » fait tourner le même script une seconde fois, avec d'autres réglages ;
+- « Tester » montre ce qu'il dit et dessine sur un actif, et l'avis de chaque critère, avant
+  d'enregistrer. En backtest, il le fait à la date du tableau ;
+- « Code Pine » montre son code, qui se modifie aussi là.
+
+Un indicateur qui vient de Pine Studio en suit les versions : dès que tu y enregistres ton script, le
+scanner prend le nouveau code et garde tes réglages. Si ce code ne tourne pas, il garde le précédent et te
+dit quelle ligne est en cause. Décoche « Suivre » pour qu'il ne change plus.
 
 ### Ajouter un indicateur
 
-Prends-en un dans la liste fournie, choisis un de tes scripts de Pine Studio, ou colle son code. Donne-lui
-ensuite un ou plusieurs critères :
+Prends un de tes scripts de Pine Studio, un script posé sur un de tes graphiques, avec ses réglages, ou
+un indicateur fourni. Tu peux aussi coller son code ou ouvrir son fichier. Donne-lui ensuite un ou
+plusieurs critères, avec leur poids :
 
 | Critère | Ce qu'il cherche |
 | --- | --- |

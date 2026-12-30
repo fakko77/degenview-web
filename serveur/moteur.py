@@ -7,13 +7,17 @@ son propre fil, un appel à la fois.
 from __future__ import annotations
 
 import array
+import asyncio
+import contextlib
 import hashlib
 import json
 import logging
+import os
 import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import version
 from pathlib import Path
 
@@ -24,7 +28,8 @@ MEMOIRE_MAX = 1536 * 1024 * 1024
 # Les alertes et le scanner ont chacun leur moteur : un seul compile le module, les autres le relisent.
 _COMPILATION = threading.Lock()
 
-Bougies = Callable[[str, str, int, int | None], list[tuple]]
+# Symbole, unité, nombre, « à partir de » ; pour un moment passé, aussi « jusqu'à ».
+Bougies = Callable[..., list[tuple]]
 
 
 class Panne(Exception):
@@ -83,7 +88,8 @@ class Moteur:
         memoire = appelant["memory"]
         question = json.loads(bytes(memoire.read(appelant, adresse, adresse + longueur)))
         try:
-            lignes = self._bougies(question["name"], question["period"], question["count"], question.get("since"))
+            passe = {"jusqua": question["until"]} if "until" in question else {}
+            lignes = self._bougies(question["name"], question["period"], question["count"], question.get("since"), **passe)
         except Exception as erreur:  # noqa: BLE001 - une série absente n'arrête pas les autres alertes
             journal.warning("bougies de %s %s : %s", question.get("name"), question.get("period"), erreur)
             return 0
@@ -136,3 +142,72 @@ async def presente(demande: Callable[[dict], Awaitable[dict]], broker) -> None:
         tick = vu.temps if vu else None
     horloge = await demande({"op": "clock", "hours": heures, "tick": tick, "now_ms": int(time.time() * 1000)})
     journal.info("horloge du broker : %s", horloge.get("clock"))
+
+
+def doucement() -> None:
+    """Le fil qui appelle passe après les autres."""
+    with contextlib.suppress(OSError, AttributeError):
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+
+
+class Poste:
+    """Un moteur dans son propre fil, moins prioritaire que le reste du serveur : il ne retarde ni les
+    alertes ni les graphiques. Il se crée au premier besoin et connaît les marchés du broker."""
+
+    def __init__(self, nom: str, fabrique: Callable[[Bougies], Moteur] | None, bougies: Bougies, broker):
+        self._fabrique, self._bougies, self._broker = fabrique, bougies, broker
+        self._fil = ThreadPoolExecutor(1, nom, initializer=doucement)
+        self.moteur: Moteur | None = None
+        # Ce que le moteur occupe, en octets.
+        self.memoire = 0
+        # Le compte qu'il connaît, et la liste des scripts qu'il garde en vie.
+        self._session: str | None = None
+        self._tenus: object = None
+        self._verrou = asyncio.Lock()
+
+    async def fait(self, action: Callable, *valeurs):
+        """Dans le fil du moteur, où attendre le broker ne bloque personne d'autre."""
+        return await asyncio.get_running_loop().run_in_executor(self._fil, action, *valeurs)
+
+    async def demande(self, question: dict) -> dict:
+        assert self.moteur is not None
+        return await self.fait(self.moteur.demande, question)
+
+    async def prepare(self, marche: bool = True) -> None:
+        """`marche` : il lui faut les symboles du broker et son horloge."""
+        assert self._fabrique is not None
+        async with self._verrou:
+            if self.moteur is None:
+                self.moteur = await self.fait(self._fabrique, self._bougies)
+                self._session = self._tenus = None
+            if marche and self._session != self._broker.session:
+                await presente(self.demande, self._broker)
+                self._session, self._tenus = self._broker.session, None
+
+    async def tient(self, liste: object, scripts: dict[str, dict], places: list[tuple]) -> None:
+        """Dit au moteur quels scripts garder en vie, et où. `liste` change quand ils changent."""
+        if self._tenus != liste:
+            await self.demande({"op": "watch", "scripts": scripts, "places": places})
+            self._tenus = liste
+
+    async def scanne(self, question: dict) -> tuple[dict, float]:
+        """Le relevé, et le temps de calcul sans l'attente du broker."""
+        moteur = self.moteur
+        assert moteur is not None
+
+        def passe() -> tuple[dict, float, int]:
+            debut = time.thread_time()
+            rendu = moteur.demande({"op": "scan", **question})["scan"]
+            return rendu, time.thread_time() - debut, moteur.memoire()
+
+        releve, cout, memoire = await self.fait(passe)
+        if self.moteur is moteur:
+            self.memoire = memoire
+        return releve, cout
+
+    def libere(self) -> None:
+        """Rend sa mémoire : le prochain calcul repartira d'un moteur neuf."""
+        self.moteur, self.memoire = None, 0
+
+    def ferme(self) -> None:
+        self._fil.shutdown(wait=False, cancel_futures=True)

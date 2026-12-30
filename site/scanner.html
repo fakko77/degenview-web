@@ -14,6 +14,12 @@
 <link rel="icon" href="/icone-192.png">
 <link rel="apple-touch-icon" href="/icone-180.png">
 <link rel="stylesheet" href="/scanner.css">
+<link rel="modulepreload" href="/scanner-outils.js">
+<link rel="modulepreload" href="/scanner-degenview.js">
+<link rel="modulepreload" href="/scanner-quand.js">
+<link rel="modulepreload" href="/scanner-champs.js">
+<link rel="modulepreload" href="/scanner-indicateur.js">
+<link rel="modulepreload" href="/scanner-reglages.js">
 </head>
 <body>
 <header id="tete">
@@ -42,7 +48,19 @@
         <option value="75">75 % et plus</option>
         <option value="100">Set-ups complets</option>
       </select>
+      <button id="backtest" type="button" title="Le tableau tel qu'il aurait été à une date passée">Backtest</button>
       <p id="etat" role="status">Chargement…</p>
+    </div>
+    <div id="temps" role="group" aria-label="Date du tableau" hidden>
+      <p id="quand" title="Le tableau ne sait rien de ce qui s'est passé après cette clôture. Le replay de DegenView, lui, écrit l'heure d'ouverture de la bougie."></p>
+      <div>
+        <button id="avant" type="button" aria-label="Clôture précédente" title="Clôture précédente">◀</button>
+        <select id="pas" aria-label="Avancer d'une bougie de"></select>
+        <button id="apres" type="button" aria-label="Clôture suivante" title="Clôture suivante">▶</button>
+        <input id="date" type="datetime-local" aria-label="Date du tableau">
+        <button id="suivre" class="principal" type="button">Suivre DegenView</button>
+        <button id="direct" type="button">Revenir au direct</button>
+      </div>
     </div>
     <div id="avis" hidden></div>
     <table id="table" hidden>

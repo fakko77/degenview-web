@@ -1,6 +1,7 @@
 """Le scanner entier : le vrai moteur, le vrai lien avec le broker, face au faux terminal."""
 
 import asyncio
+import base64
 import json
 import time
 
@@ -209,9 +210,9 @@ async def test_en_pause_le_scanner_rend_sa_memoire(monde):
     config = {"actifs": ["EURUSD"], "indicateurs": [indicateur()]}
     scanner.regle(config)
     await pret(scanner)
-    assert scanner._moteur is not None and scanner._memoire > 0
+    assert scanner._poste.moteur is not None and scanner._poste.memoire > 0
     scanner.regle({**config, "marche": False})
-    await attend(lambda: scanner._moteur is None)
+    await attend(lambda: scanner._poste.moteur is None)
     etat = await scanner.etat()
     assert etat["marche"] is False and ligne(etat, "EURUSD")["pret"]  # les dernières notes restent
     scanner.regle({**config, "actifs": ["GBPUSD"], "marche": True})
@@ -284,24 +285,109 @@ async def test_les_notes_survivent_a_un_redemarrage_de_la_configuration(monde):
 # --- scripts et atelier ----------------------------------------------------------------------------
 
 
-async def test_les_scripts_de_pine_studio_s_ajoutent_et_se_mettent_a_jour(monde):
+MIEN = "script." + "a" * 32
+
+
+def enregistre(scanner, source, fiche=MIEN, nom="Mon script"):
+    """Ce que la synchronisation reçoit quand un script est enregistré dans Pine Studio."""
+    connue = scanner.synchro.base.execute("SELECT tag FROM fiche WHERE name = ?", (fiche,)).fetchone()
+    contenu = json.dumps({"id": fiche.partition(".")[2], "name": nom, "source": source}).encode()
+    rendu = scanner.synchro.repond("send", {"device": "pc", "changes": [{
+        "seq": 1, "name": fiche, "tag": connue and connue[0], "record": {
+            "schema_version": 1, "revision": 1, "origin_device": "pc", "modified_ms": 5, "payload": base64.b64encode(contenu).decode(),
+        },
+    }]})[1]
+    assert rendu["saved"], rendu
+
+
+async def config_quand(scanner, condition):
+    """L'indicateur du scanner et son lien avec Pine Studio, dès que cette condition est remplie."""
+    fin = time.monotonic() + 10
+    while True:
+        scanner._reveil.set()
+        await asyncio.sleep(0.02)
+        page = scanner.config_page()
+        suivi, seul = page["suivis"].get("fixe"), page["config"]["indicateurs"][0]
+        if condition(seul, suivi):
+            return seul, suivi
+        assert time.monotonic() < fin, f"trop long : {suivi}"
+
+
+async def test_un_indicateur_suit_son_script_de_pine_studio(monde):
     scanner = monde()
-    fiche = "script." + "a" * 32
-
-    def enregistre(source, nom="Mon script"):
-        contenu = json.dumps({"id": "a" * 32, "name": nom, "source": source}).encode()
-        scanner.synchro.base.execute("INSERT OR REPLACE INTO fiche VALUES (?, 1, 1, 'pc', 5, ?, 1)", (fiche, contenu))
-
-    enregistre(FIXE)
-    scanner.synchro.base.execute("INSERT INTO fiche VALUES ('layout.x', 1, 1, 'pc', 5, ?, 2)", (b"{}",))
+    enregistre(scanner, FIXE)
+    enregistre(scanner, "[]", "layout.x")
     scanner.synchro.base.execute("INSERT INTO fiche VALUES ('script.abime', 1, 1, 'pc', 5, ?, 3)", (b"pas du json",))
-    assert scanner.scripts() == [{"fiche": fiche, "nom": "Mon script"}]
-    assert scanner.script(fiche) == FIXE and scanner.script("layout.x") is None and scanner.script("script.absent") is None
-    page = scanner.regle({"actifs": ["EURUSD"], "indicateurs": [indicateur(origine=fiche)]})
-    assert page["a_mettre_a_jour"] == [] and page["scripts"] == [{"fiche": fiche, "nom": "Mon script"}]
-    enregistre(FIXE.replace("Mon support", "Autre"))
-    assert scanner.config_page()["a_mettre_a_jour"] == ["fixe"]
-    assert scanner.config["indicateurs"][0]["source"] == FIXE  # rien ne change sans l'accord de l'utilisateur
+    reglages = {"haut": {"kind": "float", "value": 1.05}}
+    page = scanner.regle({"actifs": ["EURUSD"], "indicateurs": [indicateur(origine=MIEN, reglages=reglages)]})
+    assert page["scripts"] == [{"fiche": MIEN, "nom": "Mon script"}]
+    assert page["suivis"] == {"fixe": {"nom": "Mon script", "etat": "pareil", "erreur": ""}}
+    vieille = page["config"]
+    note = ligne(await pret(scanner), "EURUSD")["achat"]["criteres"][0]
+    assert note["etat"] == "approche"
+
+    # Modifié et enregistré dans Pine Studio : le scanner prend la nouvelle version, avec les mêmes réglages.
+    deux = FIXE.replace("haut, bar_index, haut - 0.01", "haut + 1, bar_index, haut - 1")
+    assert deux != FIXE
+    enregistre(scanner, deux)
+    seul, suivi = await config_quand(scanner, lambda i, s: i["source"] == deux)
+    assert suivi["etat"] == "pareil" and seul["reglages"] == reglages and abs(seul["version_ms"] / 1000 - time.time()) < 20
+    await etat_quand(scanner, lambda e: ligne(e, "EURUSD")["achat"]["criteres"][0]["etat"] == "valide")
+    # Une page ouverte avant cela enregistre la sienne : elle ne ramène pas l'ancien code.
+    vieille["bougies"] = 600
+    assert scanner.regle(vieille)["config"]["indicateurs"][0] == seul
+
+    # Une version qui ne tourne pas : celle d'avant reste, et la page dit pourquoi.
+    enregistre(scanner, FIXE + "plot(inconnu)\n")
+    seul, suivi = await config_quand(scanner, lambda _, s: s["erreur"])
+    assert seul["source"] == deux and suivi["etat"] == "change" and suivi["erreur"].startswith("ligne 7 : ")
+    enregistre(scanner, FIXE)
+    assert (await config_quand(scanner, lambda i, s: i["source"] == FIXE))[1]["erreur"] == ""
+
+    # Effacé de Pine Studio : le scanner garde sa copie.
+    scanner.synchro.repond("send", {"device": "pc", "changes": [{"seq": 1, "name": MIEN, "op": "delete"}]})
+    assert (await config_quand(scanner, lambda _, s: s["etat"] == "absent"))[0]["source"] == FIXE
+
+
+async def test_sans_le_suivre_rien_ne_change_sans_l_accord_de_l_utilisateur(monde):
+    scanner = monde()
+    enregistre(scanner, FIXE)
+    scanner.regle({"actifs": [], "indicateurs": [indicateur(origine=MIEN, suit=False)]})
+    enregistre(scanner, FIXE + "// deux\n")
+    seul, suivi = await config_quand(scanner, lambda _, s: scanner._vus == scanner.synchro.rang)
+    assert seul["source"] == FIXE and suivi == {"nom": "Mon script", "etat": "change", "erreur": ""}
+    config = scanner.config_page()["config"]
+    config["indicateurs"][0]["suit"] = True
+    scanner.regle(config)
+    await config_quand(scanner, lambda i, _: i["source"].endswith("// deux\n"))
+
+
+async def test_un_script_colle_se_relie_au_meme_script_de_pine_studio(monde):
+    scanner = monde()
+    # Collé depuis Windows, puis enregistré plus tard dans Pine Studio.
+    scanner.regle({"actifs": [], "indicateurs": [indicateur(FIXE.replace("\n", "  \r\n"))]})
+    enregistre(scanner, FIXE + "// un autre\n", "script.b")
+    await config_quand(scanner, lambda *_: scanner._vus == scanner.synchro.rang)
+    assert scanner.config["indicateurs"][0]["origine"] == ""
+    enregistre(scanner, FIXE)
+    seul, _ = await config_quand(scanner, lambda i, _: i["origine"] and i["source"] == FIXE)
+    assert seul["origine"] == MIEN
+
+
+async def test_un_reglage_peut_dependre_d_un_autre(monde):
+    scanner = monde()
+    source = """//@version=6
+indicator("Lié")
+filtre = input.bool(false, "Filtrer")
+force = input.int(3, "Force", active = filtre)
+depart = input.time(timestamp("2026-01-01"), "Depuis")
+plot(force)
+"""
+    def lus(d):
+        return {i["label"]: (i["active"], i["dependent"], i["time"]) for i in d["inputs"]}
+
+    assert lus(await scanner.decrit(source)) == {"Filtrer": (True, False, False), "Force": (False, True, False), "Depuis": (True, False, True)}
+    assert lus(await scanner.decrit(source, {"filtre": {"kind": "bool", "value": True}}))["Force"] == (True, True, False)
 
 
 async def test_l_atelier_essaie_un_script_sans_l_ajouter(monde, broker):
@@ -352,6 +438,18 @@ def test_un_modele_suit_le_site_et_un_script_colle_reste_tel_quel():
     assert (modele["modele"], modele["source"]) == ("bollinger", "") and (colle["modele"], colle["source"]) == ("", FIXE)
     with pytest.raises(ValueError):
         reglages_scan.propre({"indicateurs": [{"modele": "../app"}]})
+
+
+def test_un_reglage_illisible_est_ignore():
+    lus = {
+        "a": {"kind": "int", "value": 21}, "b": {"kind": "color", "value": 0xFF0000FF}, "c": {"kind": "string", "value": ""},
+        "d": {"kind": "float", "value": 1.5}, "e": {"kind": "bool", "value": False}, "f": {"kind": "source", "value": "hl2"},
+    }
+    faux = {
+        "g": {"kind": "int", "value": 1 << 70}, "h": {"kind": "color", "value": -1}, "i": {"kind": "float", "value": float("nan")},
+        "j": {"kind": "magie", "value": 1}, "k": 12, "l": {"kind": "int"},
+    }
+    assert reglages_scan.reglages_propres({**lus, **faux}) == lus
 
 
 def test_les_paires_se_retrouvent_sous_le_nom_du_broker():

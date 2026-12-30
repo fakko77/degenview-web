@@ -35,11 +35,13 @@ de dessin à plusieurs variantes ouvre sa liste.
 
 La page `/scanner` (bouton éclair, « Scanner de set-ups ») fait tourner des indicateurs Pine sur les
 actifs que tu choisis. Elle montre pour chacun une note en %, les critères validés, en formation et
-manquants, et un bouton pour ouvrir l'actif dans DegenView.
+manquants, et un bouton pour ouvrir l'actif dans DegenView. Pendant un replay, le tableau suit sa date et
+montre ce que le scan aurait dit à ce moment-là.
 
 Huit indicateurs sont fournis : divergence RSI, supports et résistances, order blocks et breakers,
-bandes de Bollinger, RSI, stochastique, MACD et moyenne mobile. Les tiens s'ajoutent depuis la page et
-restent dans le dossier de données de ton serveur. Le mode d'emploi est dans
+bandes de Bollinger, RSI, stochastique, MACD et moyenne mobile. Les tiens s'ajoutent depuis Pine Studio,
+depuis tes graphiques, ou en collant leur code. Tous leurs réglages se changent dans la page. Ils restent
+dans le dossier de données de ton serveur. Le mode d'emploi est dans
 [LISEZMOI.md](LISEZMOI.md#scanner-de-set-ups).
 
 ## Démarrer

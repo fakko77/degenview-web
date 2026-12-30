@@ -10,21 +10,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
-import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import criteres, modeles, reglages_scan
 from .broker import Broker, ConnexionEnCours, PasConnecte, Refus
 from .criteres import SENS, Avis
-from .moteur import Moteur, Panne, presente
+from .moteur import Moteur, Panne, Poste
 from .reglages_scan import UNITES
+from .replay import Replay
 from .synchro import Synchro
 
 journal = logging.getLogger("degenview-web.scanner")
@@ -47,12 +45,6 @@ def memoire_machine() -> int:
     with contextlib.suppress(OSError, ValueError):
         limites.append(int(Path("/sys/fs/cgroup/memory.max").read_text()))
     return min(limites)
-
-
-def doucement() -> None:
-    """Le fil qui appelle passe après les autres."""
-    with contextlib.suppress(OSError, AttributeError):
-        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
 
 
 @dataclass
@@ -119,17 +111,13 @@ class Scanner:
         self._fabrique = fabrique_moteur
         # Ce que les scripts gardés en vie peuvent occuper : au-delà, les autres repartent de zéro.
         self._budget = memoire or min(max(int(memoire_machine() * 0.35), 128 * MO), 1000 * MO)
-        self._moteur: Moteur | None = None
-        self._fil = ThreadPoolExecutor(1, "scanner", initializer=doucement)
-        self._memoire = 0
-        # Le compte présenté au moteur, et celui des relevés affichés.
-        self._session_vue: str | None = None
+        self._poste = Poste("scanner", fabrique_moteur, self._bougies, broker)
+        # Le compte des relevés affichés.
         self._session_lue = ""
-        self._atelier: Moteur | None = None
-        self._fil_atelier = ThreadPoolExecutor(1, "atelier", initializer=doucement)
-        self._atelier_session: str | None = None
+        self._atelier = Poste("atelier", fabrique_moteur, self._bougies, broker)
         self._atelier_vu = 0.0
         self._verrou_atelier = asyncio.Lock()
+        self.replay = Replay(self, fabrique_moteur)
         self._boucle: asyncio.AbstractEventLoop | None = None
         self._tache: asyncio.Task | None = None
         self._reveil = asyncio.Event()
@@ -137,10 +125,15 @@ class Scanner:
         # Les scripts à faire tourner, par indicateur, et les critères à juger, chacun avec le sien.
         self._scripts: dict[str, dict] = {}
         self._criteres: list[tuple[str, dict]] = []
-        self._a_dire = True
+        # Change avec eux : un moteur sait ainsi s'il connaît les bons.
+        self._version = 0
         self._lues: dict[tuple[str, str], tuple[float, int, int | None, list[tuple]]] = {}
         self._visite = -1e9
         self.panne = ""
+        # Ce que Pine Studio avait la dernière fois qu'on a regardé, et les versions qu'on n'a pas pu prendre :
+        # par indicateur, le code et ce qui n'y va pas.
+        self._vus = -1
+        self._refusees: dict[str, tuple[str, str]] = {}
         self.config = reglages_scan.lit(self._fichier)
         self._range()
 
@@ -149,18 +142,20 @@ class Scanner:
     def demarre(self) -> None:
         self._boucle = asyncio.get_running_loop()
         self._tache = self._boucle.create_task(self._veille())
+        self.replay.demarre()
 
     async def arrete(self) -> None:
+        await self.replay.arrete()
         if self._tache:
             self._tache.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._tache
-        self._fil.shutdown(wait=False, cancel_futures=True)
-        self._fil_atelier.shutdown(wait=False, cancel_futures=True)
+        self._poste.ferme()
+        self._atelier.ferme()
 
     # --- configuration -----------------------------------------------------------------------------
 
-    def _exige_config(self) -> dict:
+    def exige_config(self) -> dict:
         """La configuration, créée à la première visite : tant que personne n'ouvre le scanner, il ne
         coûte rien."""
         choisit = self.broker.connecte and (self.config is None or self.config["actifs"] is None)
@@ -173,40 +168,54 @@ class Scanner:
         return self.config
 
     def regle(self, recue) -> dict:
+        avant = {i["id"]: i for i in (self.config or {}).get("indicateurs", [])}
         self.config = reglages_scan.propre(recue)
-        reglages_scan.ecrit(self._fichier, self.config)
-        self._range()
+        for indicateur in self.config["indicateurs"]:
+            ancien = avant.get(indicateur["id"])
+            if ancien and indicateur["origine"] and indicateur["suit"] and indicateur["origine"] == ancien["origine"]:
+                # La page a pu être ouverte avant la dernière version.
+                indicateur["source"], indicateur["version_ms"] = ancien["source"], ancien["version_ms"]
+        self._enregistre()
         return self.config_page()
+
+    def _enregistre(self) -> None:
+        reglages_scan.ecrit(self._fichier, self.config)
+        self._vus = -1
+        self._range()
 
     def config_page(self) -> dict:
         """La configuration et tout ce que la page propose pour la changer."""
-        config = self._exige_config()
-        scripts = {s["fiche"]: s for s in self.scripts()}
-        nouveaux = [
-            i["id"] for i in config["indicateurs"]
-            if i["origine"] in scripts and self.script(i["origine"]) != i["source"]
-        ]
+        config, scripts = self.exige_config(), self.synchro.scripts()
         return {
             "config": config,
             "modeles": modeles.catalogue(),
             "unites": list(UNITES),
             "max_unites": reglages_scan.MAX_UNITES,
-            "scripts": list(scripts.values()),
-            # Ceux dont le script a changé dans Pine Studio depuis.
-            "a_mettre_a_jour": nouveaux,
+            "max_indicateurs": reglages_scan.MAX_INDICATEURS,
+            "scripts": sorted(({"fiche": f, "nom": s["nom"]} for f, s in scripts.items()), key=lambda s: s["nom"].casefold()),
+            "suivis": {i["id"]: self._suivi(i, scripts) for i in config["indicateurs"] if i["origine"]},
             "moteur": self._fabrique is not None,
         }
+
+    def _suivi(self, indicateur: dict, scripts: dict[str, dict]) -> dict:
+        """Où en est un indicateur par rapport à son script de Pine Studio."""
+        script = scripts.get(indicateur["origine"])
+        if script is None:
+            return {"nom": "", "etat": "absent", "erreur": ""}
+        if script["source"] == indicateur["source"]:
+            return {"nom": script["nom"], "etat": "pareil", "erreur": ""}
+        code, erreur = self._refusees.get(indicateur["id"], ("", ""))
+        return {"nom": script["nom"], "etat": "change", "erreur": erreur if code == script["source"] else ""}
 
     def source(self, indicateur: dict) -> str:
         return indicateur["source"] or modeles.source(indicateur["modele"]) or ""
 
     def _range(self) -> None:
         """Refait la liste des calculs à tenir, en gardant ce qui reste bon."""
-        self._a_dire = True
-        anciennes, self._places = self._places, {}
         config, avant = self.config, self._scripts
         if config is None:
             return
+        self._version += 1
         actifs = [i for i in config["indicateurs"] if any(c["actif"] for c in i["criteres"])]
         self._scripts = {
             i["id"]: {
@@ -217,44 +226,75 @@ class Scanner:
             for i in actifs
         }
         self._criteres = [(i["id"], c) for i in actifs for c in i["criteres"] if c["actif"]]
-        for unite in config["unites"]:
-            for actif in config["actifs"] or []:
+        changes = {i for i, script in self._scripts.items() if avant.get(i) != script}
+        self._places = self.a_tenir(self._places, changes)
+        self.replay.range(changes)
+        self._reveil.set()
+
+    def a_tenir(self, anciennes: dict, changes: set[str]) -> dict[tuple[str, str, str], Place]:
+        """Les calculs que la configuration demande. Ceux d'avant restent, sauf quand leur script a changé."""
+        places: dict[tuple[str, str, str], Place] = {}
+        if self.config is None:
+            return places
+        for unite in self.config["unites"]:
+            for actif in self.config["actifs"] or []:
                 for indicateur, critere in self._criteres:
                     cle = (indicateur, actif, critere["unite"] or unite)
-                    if cle in self._places:
-                        continue
-                    ancienne = anciennes.get(cle)
-                    if ancienne and avant.get(indicateur) == self._scripts[indicateur]:
-                        ancienne.zones.clear()
-                        self._places[cle] = ancienne
-                    else:
-                        self._places[cle] = Place(*cle)
-        self._reveil.set()
+                    ancienne = anciennes.get(cle) if indicateur not in changes else None
+                    if cle not in places:
+                        places[cle] = ancienne or Place(*cle)
+                        places[cle].zones.clear()
+        return places
 
     # --- scripts de Pine Studio --------------------------------------------------------------------
 
-    def scripts(self) -> list[dict]:
-        """Les scripts enregistrés dans Pine Studio, tels que la synchronisation les a reçus."""
-        rendu = []
-        for fiche, contenu in self.synchro.base.execute(
-            "SELECT name, payload FROM fiche WHERE name LIKE 'script.%'"
-        ).fetchall():
-            with contextlib.suppress(ValueError, KeyError, TypeError):
-                rendu.append({"fiche": fiche, "nom": str(json.loads(contenu)["name"])})
-        return sorted(rendu, key=lambda s: s["nom"].casefold())
+    async def _defaut(self, source: str) -> str:
+        """Pourquoi ce script ne peut pas tourner ; rien s'il le peut."""
+        if not source.strip():
+            return "le script est vide"
+        if len(source) > reglages_scan.MAX_SOURCE:
+            return "le script est trop long"
+        try:
+            erreurs = (await self.decrit(source))["errors"]
+        except Refus as refus:
+            return str(refus)
+        return f"ligne {erreurs[0]['line']} : {erreurs[0]['message']}" if erreurs else ""
 
-    def script(self, fiche: str) -> str | None:
-        ligne = self.synchro.base.execute(
-            "SELECT payload FROM fiche WHERE name = ? AND name LIKE 'script.%'", (fiche,)
-        ).fetchone()
-        with contextlib.suppress(ValueError, KeyError, TypeError):
-            return str(json.loads(ligne[0])["source"]) if ligne else None
-        return None
+    async def _suit_pine_studio(self) -> None:
+        """Prend la dernière version des scripts suivis, dès qu'elle est enregistrée dans Pine Studio et si
+        elle tourne. Un script collé ou importé qui s'y trouve aussi est suivi à son tour."""
+        rang = self.synchro.rang
+        if rang == self._vus or self._fabrique is None or self.config is None:
+            return
+        config, scripts, change = self.config, self.synchro.scripts(), False
+        for indicateur in config["indicateurs"]:
+            if not indicateur["source"] or not indicateur["suit"]:
+                continue
+            if not indicateur["origine"]:
+                sien = reglages_scan.code(indicateur["source"])
+                indicateur["origine"] = next((f for f, s in scripts.items() if reglages_scan.code(s["source"]) == sien), "")
+                change |= bool(indicateur["origine"])
+            script = scripts.get(indicateur["origine"])
+            if script is None or script["source"] == indicateur["source"]:
+                continue
+            erreur = await self._defaut(script["source"])
+            if self.config is not config:
+                return  # d'autres réglages entre-temps : on recommence avec eux
+            if erreur:
+                self._refusees[indicateur["id"]] = script["source"], erreur
+            else:
+                self._refusees.pop(indicateur["id"], None)
+                indicateur["source"], indicateur["version_ms"], change = script["source"], int(time.time() * 1000), True
+        if change:
+            self._enregistre()
+        self._vus = rang
 
-    # --- boucle ------------------------------------------------------------------------------------
+    # --- bougies -----------------------------------------------------------------------------------
 
-    def _bougies(self, nom: str, unite: str, nombre: int, depuis: int | None) -> list[tuple]:
+    def _bougies(self, nom: str, unite: str, nombre: int, depuis: int | None, jusqua: int | None = None) -> list[tuple]:
         """Appelé par un moteur, depuis son propre fil."""
+        if jusqua is not None:
+            return self.replay.archive.bougies(nom, unite, nombre, depuis, jusqua)
         assert self._boucle is not None
         quand, combien, debut, lignes = self._lues.get((nom, unite), (-1e9, 0, 0, []))
         assez = debut is None and (depuis is not None or combien >= nombre) or (
@@ -269,37 +309,55 @@ class Scanner:
             self._lues[nom, unite] = (maintenant, nombre, depuis, lignes)
         return lignes if depuis is None else [ligne for ligne in lignes if ligne[0] >= depuis]
 
-    async def _demande(self, question: dict) -> dict:
-        assert self._boucle is not None and self._moteur is not None
-        return await self._boucle.run_in_executor(self._fil, self._moteur.demande, question)
+    # --- ce que partagent le direct et le backtest ---------------------------------------------------
 
-    async def _prepare(self) -> None:
-        assert self._boucle is not None and self._fabrique is not None
-        if self._moteur is None:
-            self._moteur = await self._boucle.run_in_executor(self._fil, self._fabrique, self._bougies)
-            self._session_vue = None
-        if self._session_vue != self.broker.session:
-            await presente(self._demande, self.broker)
-            self._session_vue, self._a_dire = self.broker.session, True
-        if self._a_dire:
-            self._a_dire = False
-            await self._demande({
-                "op": "watch",
-                "scripts": {cle: s["script"] for cle, s in self._scripts.items()},
-                "places": [place.cle for place in self._places.values()],
-            })
+    def peut(self) -> bool:
+        return bool(self._fabrique and self.config and self.broker.en_ligne)
 
-    def _peut(self) -> bool:
-        return bool(self._fabrique and self.config and self.config["marche"] and self.broker.en_ligne)
+    def visite(self) -> bool:
+        """Une page regarde le direct."""
+        return time.monotonic() - self._visite < VISITE_S
+
+    def actifs(self) -> list[str]:
+        return (self.config or {}).get("actifs") or []
+
+    def plus_petite(self) -> int:
+        """La durée de la plus petite unité du scan, en secondes."""
+        return min((UNITES[place.unite] for place in self._places.values()), default=3600)
+
+    def a_de_la_place(self) -> bool:
+        """Un script de plus peut rester en vie."""
+        return self._poste.memoire + self.replay.poste.memoire < self._budget
+
+    def deborde(self, poste: Poste) -> None:
+        """Un moteur s'est arrêté : le prochain gardera moins, si c'est la mémoire qui a manqué."""
+        if poste.memoire > self._budget:
+            self._budget = max(int(self._budget * 0.7), 64 * MO)
+        poste.libere()
+
+    async def tient(self, poste: Poste, places: dict) -> None:
+        await poste.tient(self._version, {i: s["script"] for i, s in self._scripts.items()}, list(places))
+
+    def question(self, place: Place) -> dict:
+        script = self._scripts[place.indicateur]
+        return {
+            "now_ms": int(time.time() * 1000), "script": place.indicateur, "symbol": place.actif, "timeframe": place.unite,
+            "bars": script["bougies"], "recent": 300, "forming": True, "only": script["parties"],
+        }
+
+    # --- boucle ------------------------------------------------------------------------------------
 
     def _change_de_compte(self) -> None:
         """Un autre broker a d'autres bougies : rien de ce qui a été calculé ne vaut plus."""
         self._session_lue = self.broker.session
         self._lues.clear()
         self._places = {cle: Place(*cle) for cle in self._places}
+        self.replay.oublie()
 
     def _suivante(self) -> Place | None:
-        maintenant, visite = time.time(), time.monotonic() - self._visite < VISITE_S
+        maintenant, visite = time.time(), self.visite()
+        if self.replay.actif and not visite:
+            return None  # le backtest a la machine pour lui
         charge = sum(place.cout for place in self._places.values())
         assert self.config is not None
         # Ni trop de calcul, ni plus de deux demandes par seconde au broker.
@@ -319,17 +377,19 @@ class Scanner:
             place = None
             try:
                 if self.config:
-                    self._exige_config()
+                    self.exige_config()
+                    await self._suit_pine_studio()
                 if self.broker.connecte and self._session_lue != self.broker.session:
                     self._change_de_compte()
-                place = self._suivante() if self._peut() else None
+                place = self._suivante() if self.peut() and self.config["marche"] else None
                 if place is None:
-                    await self._menage()
+                    self._menage()
                     self._reveil.clear()
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(self._reveil.wait(), 2)
                     continue
-                await self._prepare()
+                await self._poste.prepare()
+                await self.tient(self._poste, self._places)
                 # La configuration a pu changer entre-temps.
                 if self._places.get(place.cle) is place:
                     await self._calcule(place)
@@ -340,11 +400,9 @@ class Scanner:
                 await asyncio.sleep(2)
             except Panne as erreur:
                 journal.error("le moteur du scanner s'est arrêté, je le relance : %s", erreur)
-                self._moteur = None
+                self.deborde(self._poste)
                 for autre in self._places.values():
                     autre.gardee = False
-                if self._memoire > self._budget:
-                    self._budget = max(int(self._budget * 0.7), 64 * MO)
                 self._rate(place, "Le moteur s'est arrêté sur cet indicateur.")
             except (Refus, TimeoutError) as erreur:
                 self._rate(place, str(erreur) or "Le broker met trop de temps à répondre.")
@@ -359,33 +417,21 @@ class Scanner:
         if place:
             place.rates, place.rate_a, place.erreur = place.rates + 1, time.time(), erreur
 
-    async def _menage(self) -> None:
+    def _menage(self) -> None:
         """Rend la mémoire de ce qui ne sert plus."""
-        if self._moteur and self.config and not self.config["marche"]:
-            self._moteur, self._memoire = None, 0
+        gene = self.replay.actif and self._poste.memoire > self._budget / 2
+        if self._poste.moteur and self.config and (gene or not self.config["marche"]):
+            self._poste.libere()
             for place in self._places.values():
                 place.gardee = False
-        if self._atelier and time.monotonic() - self._atelier_vu > ATELIER_S and not self._verrou_atelier.locked():
-            self._atelier = None
-
-    def _passe(self, moteur: Moteur, question: dict) -> tuple[dict, float, int]:
-        """Dans le fil du moteur : le relevé, le temps de calcul sans l'attente du broker, la mémoire."""
-        debut = time.thread_time()
-        rendu = moteur.demande(question)["scan"]
-        return rendu, time.thread_time() - debut, moteur.memoire()
+        if time.monotonic() - self._atelier_vu > ATELIER_S and not self._verrou_atelier.locked():
+            self._atelier.libere()
 
     async def _calcule(self, place: Place) -> None:
-        assert self._boucle is not None and self._moteur is not None and self.config is not None
-        script = self._scripts[place.indicateur]
         prix = self.broker.prix.get(place.actif)
         tick = prix.temps if prix else 0
-        garde = place.gardee or self._memoire < self._budget
-        question = {
-            "op": "scan", "now_ms": int(time.time() * 1000), "script": place.indicateur, "symbol": place.actif,
-            "timeframe": place.unite, "bars": script["bougies"], "recent": 300, "forming": True, "keep": garde,
-            "only": script["parties"],
-        }
-        releve, cout, self._memoire = await self._boucle.run_in_executor(self._fil, self._passe, self._moteur, question)
+        garde = place.gardee or self.a_de_la_place()
+        releve, cout = await self._poste.scanne({**self.question(place), "keep": garde})
         if releve["data"] != "ready":
             place.gardee = False
             self._rate(place, "Le broker n'a pas encore donné ces bougies.")
@@ -398,7 +444,8 @@ class Scanner:
 
     # --- ce que la page montre ---------------------------------------------------------------------
 
-    def _avis(self, place: Place, critere: dict, sens: str, partiel: float) -> Avis | None:
+    @staticmethod
+    def _avis(place: Place, critere: dict, sens: str, partiel: float, prix: float | None) -> Avis | None:
         releve = place.releve
         if releve is None:
             return Avis("erreur" if place.erreur else "attente", 0.0, place.erreur or "calcul en cours")
@@ -407,24 +454,22 @@ class Scanner:
         regle = critere["regle"]
         if regle["genre"] == "zone" and critere["id"] not in place.zones:
             place.zones[critere["id"]] = criteres.zones_du_critere(regle, releve)
-        prix = self.broker.prix.get(place.actif)
         return criteres.juge(
-            regle, sens, releve, prix.bid if prix else releve["close"], partiel, place.zones.get(critere["id"])
+            regle, sens, releve, releve["close"] if prix is None else prix, partiel, place.zones.get(critere["id"])
         )
 
-    def _ligne(self, actif: str, unite: str, partiel: float, places: dict, voulus: list) -> dict:
+    def _ligne(self, actif: str, unite: str, partiel: float, places: dict, voulus: list, prix: float | None) -> dict:
         infos = self.broker.symboles.get(actif)
         ligne = {"actif": actif, "unite": unite, "titre": infos["description"] if infos else "", "erreur": ""}
         if infos is None and self.broker.connecte:
             return {**ligne, "erreur": "Ton broker n'a pas ce symbole."}
-        prix = self.broker.prix.get(actif)
         decimales = infos["digits"] if infos else 5
-        calcules, cotes, courant = [], {}, prix.bid if prix else None
+        calcules, cotes, courant = [], {}, prix
         for sens in SENS:
             avis, notes = [], []
             for indicateur, critere in voulus:
                 place = places[indicateur, actif, critere["unite"] or unite]
-                lu = self._avis(place, critere, sens, partiel)
+                lu = self._avis(place, critere, sens, partiel, prix)
                 if place.releve:
                     calcules.append(place.calcule)
                     courant = place.releve["close"] if courant is None else courant
@@ -442,78 +487,90 @@ class Scanner:
             "calcule_ms": int(min(calcules) * 1000) if calcules else 0,
         }
 
-    async def etat(self) -> dict:
-        self._visite = time.monotonic()
-        self._reveil.set()
-        config = self._exige_config()
+    async def lignes(self, places: dict, cours: dict[str, float]) -> list[dict]:
+        """Le tableau que donnent ces calculs, avec ces prix."""
         # Tels qu'ils sont maintenant : les réglages peuvent changer pendant que les autres passent.
-        places, voulus, partiel, lignes = self._places, self._criteres, config["partiel"] / 100, []
+        config, voulus, rendues = self.exige_config(), self._criteres, []
         for unite in config["unites"]:
             for actif in config["actifs"] or []:
-                lignes.append(self._ligne(actif, unite, partiel, places, voulus))
-                if len(lignes) % 40 == 0:
+                rendues.append(self._ligne(actif, unite, config["partiel"] / 100, places, voulus, cours.get(actif)))
+                if len(rendues) % 40 == 0:
                     await asyncio.sleep(0)  # les prix et les alertes n'attendent pas la fin d'un long tableau
-        connus = [p for p in places.values() if not self.broker.connecte or p.actif in self.broker.symboles]
+        return rendues
+
+    def commun(self, config: dict, connues: list[Place]) -> dict:
+        """Ce que la page doit savoir du scanner, en direct comme en backtest."""
         return {
             "marche": config["marche"],
             "connecte": self.broker.connecte,
             "en_ligne": self.broker.en_ligne,
             "moteur": self._fabrique is not None,
-            "panne": self.panne,
-            "faits": sum(1 for p in connus if p.releve is not None or p.rates),
-            "total": len(connus),
-            "criteres": sum(1 for _, c in voulus if c["poids"]),
+            "criteres": sum(1 for _, c in self._criteres if c["poids"]),
             # Ce qu'un script demande et que le broker n'a pas : il tourne sans.
-            "manquantes": sorted({m for p in connus if p.releve for m in p.releve["missing"]})[:20],
-            "lignes": lignes,
+            "manquantes": sorted({m for p in connues if p.releve for m in p.releve["missing"]})[:20],
+        }
+
+    async def etat(self) -> dict:
+        self._visite = time.monotonic()
+        self._reveil.set()
+        config, places = self.exige_config(), self._places
+        connues = [p for p in places.values() if not self.broker.connecte or p.actif in self.broker.symboles]
+        return {
+            **self.commun(config, connues),
+            "panne": self.panne,
+            "faits": sum(1 for p in connues if p.releve is not None or p.rates),
+            "total": len(connues),
+            "lignes": await self.lignes(places, {nom: prix.bid for nom, prix in self.broker.prix.items()}),
         }
 
     # --- atelier : essayer un script avant de l'ajouter ----------------------------------------------
 
-    async def _essaie(self, question: dict, marche: bool) -> dict:
+    async def _essaie(self, question: dict, marche: bool = True) -> dict:
         """Un moteur à part, pour que la page n'attende pas la fin d'un passage."""
         if self._fabrique is None:
             raise Refus("Le moteur des scripts manque sur ce serveur.")
-        assert self._boucle is not None
-
-        async def demande(q: dict) -> dict:
-            assert self._boucle is not None and self._atelier is not None
-            return await self._boucle.run_in_executor(self._fil_atelier, self._atelier.demande, q)
-
         async with self._verrou_atelier:
             self._atelier_vu = time.monotonic()
             try:
-                if self._atelier is None:
-                    self._atelier = await self._boucle.run_in_executor(self._fil_atelier, self._fabrique, self._bougies)
-                    self._atelier_session = None
-                if marche and self._atelier_session != self.broker.session:
-                    await presente(demande, self.broker)
-                    self._atelier_session = self.broker.session
-                return await demande(question)
+                await self._atelier.prepare(marche)
+                return await self._atelier.demande(question)
             except Panne as erreur:
-                self._atelier = None
+                self._atelier.libere()
                 raise Refus(f"Le moteur s'est arrêté sur ce script : {erreur}") from erreur
 
-    async def decrit(self, source: str) -> dict:
-        """Les réglages d'un script, et ce qu'il sait dire."""
-        return await self._essaie({"op": "describe", "source": source[: reglages_scan.MAX_SOURCE]}, False)
+    async def moments(self, **heures: list[int]) -> dict:
+        """Des heures UTC à l'heure du serveur du broker (`to_server`), ou l'inverse (`to_utc`), en secondes."""
+        return await self._essaie({"op": "moments", **heures})
 
-    async def apercu(self, source: str, reglages: dict, actif: str, unite: str, regles: list) -> dict:
-        """Ce qu'un script dit et dessine en ce moment sur un actif, et ce que ces règles en pensent."""
+    async def decrit(self, source: str, reglages: dict | None = None) -> dict:
+        """Les réglages d'un script, et ce qu'il sait dire. Certains ne se changent que selon les autres : ceux
+        qu'on lui donne."""
+        return await self._essaie({
+            "op": "describe", "source": source[: reglages_scan.MAX_SOURCE], "inputs": reglages_scan.reglages_propres(reglages),
+        }, marche=False)
+
+    async def apercu(
+        self, source: str, reglages: dict, actif: str, unite: str, regles: list, date: int | None = None
+    ) -> dict:
+        """Ce qu'un script dit et dessine sur un actif, maintenant ou à une date passée, et ce que ces règles
+        en pensent."""
         if unite not in UNITES:
             raise Refus(f"Unité de temps inconnue : {unite}")
         if not self.broker.connecte:
             raise PasConnecte
         if actif not in self.broker.symboles:
             raise Refus("Ton broker n'a pas ce symbole.")
-        config, lues = self._exige_config(), [criteres.propre(regle) for regle in regles]
+        config, lues = self.exige_config(), [criteres.propre(regle) for regle in regles]
         rendu = await self._essaie({
-            "op": "scan", "now_ms": int(time.time() * 1000), "symbol": actif, "timeframe": unite,
+            "op": "scan", "now_ms": int(time.time() * 1000), "past_ms": date, "symbol": actif, "timeframe": unite,
             "trial": {"source": source, "inputs": reglages_scan.reglages_propres(reglages)},
             "bars": config["bougies"], "recent": 300, "forming": True,
-        }, True)
+        })
         if rendu["scan"]["data"] != "ready":
-            raise Refus("Le broker n'a pas encore donné ces bougies. Réessaie dans un instant.")
+            raise Refus(
+                "Ton broker n'a pas ces bougies à cette date." if date else
+                "Le broker n'a pas encore donné ces bougies. Réessaie dans un instant."
+            )
         return criteres.resume(rendu["scan"], lues, config["partiel"] / 100)
 
 

@@ -7,7 +7,9 @@ Chaque appareil garde sa propre base ; celle-ci ne fait que passer les changemen
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import json
 import secrets
 import sqlite3
 from pathlib import Path
@@ -34,6 +36,20 @@ class Synchro:
         self.base.execute("PRAGMA journal_mode = WAL")
         self.base.executescript(SCHEMA)
         self.compte = hashlib.sha256(f"degenview-sync:{compte}".encode()).hexdigest()
+
+    @property
+    def rang(self) -> int:
+        """Grandit à chaque changement reçu."""
+        return self.base.execute("SELECT MAX(seq) FROM changement").fetchone()[0] or 0
+
+    def scripts(self) -> dict[str, dict]:
+        """Les scripts enregistrés dans Pine Studio : leur nom et leur code, par nom de fiche."""
+        lus = {}
+        for fiche, contenu in self.base.execute("SELECT name, payload FROM fiche WHERE name LIKE 'script.%'").fetchall():
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                script = json.loads(contenu)
+                lus[fiche] = {"nom": str(script["name"]), "source": str(script["source"])}
+        return lus
 
     def repond(self, route: str, corps: dict) -> tuple[int, dict]:
         if route == "account":

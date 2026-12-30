@@ -13,6 +13,7 @@ import logging
 import mimetypes
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -327,8 +328,53 @@ async def push_essai(requete: Request) -> Response:
 # --- scanner -------------------------------------------------------------------------------------
 
 
+def en_clair(route: Callable) -> Callable:
+    """Une route qui dit ses refus à la page, au lieu d'une erreur du serveur."""
+
+    async def dit(requete: Request) -> Response:
+        try:
+            return await route(requete)
+        except PasConnecte:
+            return refus(409, "Connecte ton compte de trading.")
+        except ConnexionEnCours:
+            return refus(425, "Connexion au broker en cours.")
+        except TimeoutError:
+            return refus(504, "Le broker met trop de temps à répondre.")
+        except Refus as erreur:
+            return refus(422, str(erreur))
+
+    return dit
+
+
+def moment(valeur) -> int | None:
+    """Une date de la page, en ms UTC."""
+    try:
+        lue = int(valeur)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return lue if 0 < lue < 1 << 53 else None
+
+
+@en_clair
 async def scanner_etat(requete: Request) -> Response:
-    return JSONResponse(await service(requete).scanner.etat())
+    """Le tableau, en direct ; avec `date`, tel qu'il aurait été à ce moment-là."""
+    scanner, recu = service(requete).scanner, requete.query_params
+    if "date" not in recu:
+        return JSONResponse(await scanner.etat())
+    date = moment(recu["date"])
+    if date is None:
+        return refus(400, "Cette date est illisible.")
+    return JSONResponse(await scanner.replay.etat(date, "neuve" in recu, recu.get("actif", "")))
+
+
+@en_clair
+async def scanner_pas(requete: Request) -> Response:
+    """La clôture de bougie d'avant, d'après, ou la dernière à cette date."""
+    scanner, recu = service(requete).scanner, requete.query_params
+    date, sens = moment(recu.get("date")), {"-1": -1, "0": 0, "1": 1}.get(recu.get("sens", ""))
+    if date is None or sens is None:
+        return refus(400, "Cette date est illisible.")
+    return JSONResponse({"date": await scanner.replay.pas(date, recu.get("unite", ""), sens, recu.get("actif", ""))})
 
 
 async def scanner_config(requete: Request) -> Response:
@@ -348,39 +394,29 @@ async def scanner_config(requete: Request) -> Response:
 def script_demande(scanner: Scanner, corps: dict) -> str:
     """Le script dont parle la page : le sien, un modèle du site, ou un script de Pine Studio."""
     trouve = str(corps.get("source") or "") or modeles.source(str(corps.get("modele") or ""))
-    trouve = trouve or scanner.script(str(corps.get("fiche") or ""))
+    trouve = trouve or scanner.synchro.scripts().get(str(corps.get("fiche") or ""), {}).get("source")
     if not trouve:
         raise Refus("Ce script est introuvable.")
     return trouve
 
 
+@en_clair
 async def scanner_script(requete: Request) -> Response:
     """Un script, ses réglages, et ce qu'il sait dire."""
     scanner, corps = service(requete).scanner, await corps_json(requete)
-    try:
-        source = script_demande(scanner, corps)
-        return JSONResponse({"source": source, **await scanner.decrit(source)})
-    except Refus as erreur:
-        return refus(422, str(erreur))
+    source = script_demande(scanner, corps)
+    return JSONResponse({"source": source, **await scanner.decrit(source, corps.get("reglages"))})
 
 
+@en_clair
 async def scanner_apercu(requete: Request) -> Response:
-    """Ce qu'un script dit et dessine maintenant sur un actif."""
+    """Ce qu'un script dit et dessine sur un actif, maintenant ou à une date passée."""
     scanner, corps = service(requete).scanner, await corps_json(requete)
     regles = corps.get("regles")
-    try:
-        return JSONResponse(await scanner.apercu(
-            script_demande(scanner, corps), corps.get("reglages") or {}, str(corps.get("actif") or ""),
-            str(corps.get("unite") or ""), regles if isinstance(regles, list) else [],
-        ))
-    except PasConnecte:
-        return refus(409, "Connecte ton compte de trading.")
-    except ConnexionEnCours:
-        return refus(425, "Connexion au broker en cours.")
-    except TimeoutError:
-        return refus(504, "Le broker met trop de temps à répondre.")
-    except Refus as erreur:
-        return refus(422, str(erreur))
+    return JSONResponse(await scanner.apercu(
+        script_demande(scanner, corps), corps.get("reglages") or {}, str(corps.get("actif") or ""),
+        str(corps.get("unite") or ""), regles if isinstance(regles, list) else [], moment(corps.get("date")),
+    ))
 
 
 # --- autres marchés et synchronisation -----------------------------------------------------------
@@ -545,6 +581,7 @@ def cree(reglages: Reglages | None = None, avant=None) -> Starlette:
             Route("/api/push/desabonner", push_desabonne, methods=["POST"]),
             Route("/api/push/essai", push_essai, methods=["POST"]),
             Route("/api/scanner", scanner_etat, middleware=COMPRESSE),
+            Route("/api/scanner/pas", scanner_pas),
             Route("/api/scanner/config", scanner_config, methods=["GET", "POST"], middleware=COMPRESSE),
             Route("/api/scanner/script", scanner_script, methods=["POST"]),
             Route("/api/scanner/apercu", scanner_apercu, methods=["POST"]),

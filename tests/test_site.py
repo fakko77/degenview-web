@@ -63,7 +63,7 @@ def test_rien_n_est_lisible_sans_mot_de_passe(monde):
         assert c.get("/").headers["location"] == "/entrer"
         assert c.get("/entrer").text == "entrée"
         assert c.get("/scanner").headers["location"] == "/entrer?vers=scanner"
-        for chemin in ("/pkg-abc/m.wasm", "/index.html", "/scanner.html", "/api/broker", "/api/alertes", "/api/scanner", "/api/scanner/config", "/relay/config"):
+        for chemin in ("/pkg-abc/m.wasm", "/index.html", "/scanner.html", "/api/broker", "/api/alertes", "/api/scanner", "/api/scanner/pas", "/api/scanner/config", "/relay/config"):
             assert c.get(chemin).status_code == 401, chemin
         for chemin in ("/broker/state", "/broker/bars", "/api/broker/connexion", "/sync/v1/fetch", "/relay/http", "/alertes/etat", "/api/push/abonner", "/api/scanner/config", "/api/scanner/script", "/api/scanner/apercu"):
             assert c.post(chemin, json={}).status_code == 401, chemin
@@ -247,6 +247,12 @@ def test_la_page_du_scanner_lit_et_enregistre_sa_configuration(monde):
         assert "moteur" in c.post("/api/scanner/script", json={"modele": "rsi"}).json()["detail"]
         assert c.post("/api/scanner/script", json={"fiche": "script.absent"}).json()["detail"] == "Ce script est introuvable."
         assert c.post("/api/scanner/apercu", json={"modele": "rsi", "actif": "EURUSD", "unite": "1h"}).status_code == 409
+        # Le backtest : une date illisible, à venir, puis une vraie, mais sans broker pour la calculer.
+        for adresse in ("/api/scanner?date=hier", "/api/scanner/pas?unite=1h&sens=1", "/api/scanner/pas?date=1&unite=1h&sens=2"):
+            assert c.get(adresse).json()["detail"] == "Cette date est illisible.", adresse
+        assert c.get("/api/scanner?date=9000000000000").json()["detail"] == "Cette date n'est pas encore passée."
+        assert c.get("/api/scanner?date=1700000000000").json()["connecte"] is False
+        assert c.get("/api/scanner/pas?date=1700000000000&unite=1h&sens=1").status_code == 409
     with monde() as c:
         entre(c)
         assert c.get("/api/scanner/config").json()["config"] == config

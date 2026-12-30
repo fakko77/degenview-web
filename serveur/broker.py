@@ -453,6 +453,17 @@ class Broker:
             self._reperes[nom] = lues[-1][4]
         return lues if depuis is None else [b for b in lues if b[0] >= depuis]
 
+    async def entre(self, nom: str, unite: str, de: int, a: int) -> list[Bougie]:
+        """Les bougies ouvertes entre deux heures du serveur, sans rien garder : le backtest du scanner
+        lit loin dans le passé."""
+        self._exige()
+        return await self._lit(nom, unite, de, a) if nom in self.symboles else []
+
+    def heure(self) -> float:
+        """L'heure du serveur du broker, jamais en avance sur la vraie : tant qu'aucun prix ne l'a dite,
+        bien avant."""
+        return time.time() + (-AVANCE_S if self._avance is None else self._avance)
+
     async def _lit(self, nom: str, unite: str, de: int, a: int) -> list[Bougie]:
         """Les bougies ouvertes entre `de` et `a`. Si le broker en rend moins que demandé, la suite
         est relue à partir de la dernière reçue, pour ne laisser aucun trou."""

@@ -83,7 +83,7 @@ async function demarre() {
   await module.start($("canvas"), undefined, appareil);
   $("attente").hidden = true;
   degenview = module;
-  for (const [actif, unite] of demandes.splice(0)) degenview.open_market(actif, unite);
+  for (const demande of demandes.splice(0)) degenview.open_market(...demande);
   // Safari garde en mémoire les ouvriers d'une page quittée, et toute la page avec eux : on les congédie.
   let partie = false;
   const revient = () => { if (partie && !document.hidden) location.reload(); };
@@ -143,20 +143,51 @@ for (const type of ["keydown", "keyup", "keypress", "paste", "copy", "cut"]) {
 
 // La page du scanner retrouve celle-ci par son nom, ou par le canal si elle a été ouverte à part.
 globalThis.name = "degenview";
-let degenview = null, enPanne = false;
+let degenview = null, enPanne = false, replay = null, fuseau = null, conge = 0;
 const demandes = [], cettePage = crypto.randomUUID(), canal = new BroadcastChannel("degenview-web");
-const annonce = (type) => canal.postMessage({ type, page: cettePage });
-function ouvreActif(actif, unite) {
+const annonce = (type, suite) => canal.postMessage({ type, page: cettePage, replay, fuseau, ...suite });
+// Sur téléphone, la page du scanner remplace celle-ci dans le même onglet : elle y trouve où on en était.
+function laisse(reserve, cle, valeur) {
+  try { if (valeur) globalThis[reserve].setItem(cle, JSON.stringify(valeur)); else globalThis[reserve].removeItem(cle); } catch { /* elle s'en passera */ }
+}
+laisse("sessionStorage", "degenview.replay", null);
+// Où en est le replay, rien en direct, et dans quel fuseau DegenView écrit ses dates : il le dit à chaque pas,
+// et le tableau du scanner le suit.
+globalThis.dvWebReplay = (texte, zone) => {
+  replay = JSON.parse(texte);
+  fuseau = zone;
+  laisse("sessionStorage", "degenview.replay", replay && { page: cettePage, a: Date.now(), replay });
+  laisse("localStorage", "degenview.fuseau", fuseau);
+  // Une lecture rapide en fait des dizaines par seconde.
+  conge ||= setTimeout(() => { conge = 0; annonce("replay"); }, 100);
+};
+// Les scripts des graphiques ouverts et leurs réglages, une fois chacun : le même est souvent sur plusieurs.
+function scripts() {
+  const uniques = new Map();
+  for (const { actif, unite, ...script } of JSON.parse(degenview?.chart_scripts() ?? "[]")) {
+    const cle = JSON.stringify([script.fiche, script.source, Object.entries(script.reglages).sort()]);
+    if (!uniques.has(cle)) uniques.set(cle, { ...script, ou: [] });
+    uniques.get(cle).ou.push(`${actif} ${unite}`);
+  }
+  return [...uniques.values()];
+}
+// Avec une date, l'actif s'ouvre en replay à ce moment-là.
+function ouvreActif(actif, unite, date) {
   if (!$("panneau").hidden) ferme();
-  if (degenview) degenview.open_market(actif, unite); else demandes.push([actif, unite]);
+  const demande = [actif, unite, date ?? undefined];
+  if (degenview) degenview.open_market(...demande); else demandes.push(demande);
 }
 globalThis.dvWebOuvreActif = ouvreActif;
 canal.onmessage = ({ data }) => {
   if (data.type === "present ?" && !enPanne) annonce("present");
-  if (data.type === "ouvre" && data.page === cettePage) ouvreActif(data.actif, data.unite);
+  if (data.type === "scripts ?" && degenview) annonce("scripts", { liste: scripts() });
+  if (data.type === "ouvre" && data.page === cettePage) ouvreActif(data.actif, data.unite, data.date);
 };
 annonce("present");
-addEventListener("pagehide", () => annonce("parti"));
+addEventListener("pagehide", () => {
+  annonce("parti");
+  laisse("sessionStorage", "degenview.scripts", degenview && scripts());
+});
 $("vers-scanner").onclick = (evenement) => {
   // Sur téléphone et dans l'application installée, il n'y a qu'une page : le lien la remplace.
   if (matchMedia("(pointer: coarse)").matches || installe || evenement.ctrlKey || evenement.metaKey || evenement.shiftKey) return;
@@ -326,7 +357,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
 // Un lien du scanner : l'actif s'ouvre dès que DegenView est prêt, et une seule fois.
 const lien = new URLSearchParams(location.search);
 if (lien.get("actif")) {
-  ouvreActif(lien.get("actif"), lien.get("unite") || "1h");
+  ouvreActif(lien.get("actif"), lien.get("unite") || "1h", Number(lien.get("date")) || undefined);
   history.replaceState(null, "", "/");
 }
 // Sans attendre DegenView : les notifications ne dépendent pas de lui.

@@ -6,6 +6,7 @@ Elle vit dans le dossier de données (`scanner.json`), scripts compris : rien d'
 from __future__ import annotations
 
 import json
+import math
 import secrets
 from pathlib import Path
 
@@ -30,9 +31,14 @@ def numero() -> str:
 def du_modele(modele: dict) -> dict:
     """Un indicateur fourni, prêt à être ajouté à une configuration."""
     return {
-        "id": numero(), "nom": modele["nom"], "modele": modele["cle"], "origine": "", "source": "", "reglages": {},
+        "id": numero(), "nom": modele["nom"], "modele": modele["cle"],
         "criteres": [{"id": numero(), "actif": True, "unite": "", **c} for c in modele["criteres"]],
     }
+
+
+def code(source: str) -> str:
+    """Un script sans ce qui change d'un éditeur à l'autre : les fins de ligne et les blancs qui les précèdent."""
+    return "\n".join(ligne.rstrip() for ligne in source.splitlines()).strip()
 
 
 def neuve() -> dict:
@@ -56,10 +62,12 @@ def _reglage(valeur) -> dict | None:
         return None
     genre, brut = valeur.get("kind"), valeur["value"]
     try:
-        if genre in ("int", "color"):
-            return {"kind": genre, "value": int(brut)}
-        if genre == "float":
-            return {"kind": genre, "value": float(brut)}
+        if genre == "int" and abs(entier := int(brut)) < 1 << 63:
+            return {"kind": genre, "value": entier}
+        if genre == "color" and 0 <= (couleur := int(brut)) < 1 << 32:
+            return {"kind": genre, "value": couleur}
+        if genre == "float" and math.isfinite(reel := float(brut)):
+            return {"kind": genre, "value": reel}
         if genre == "bool":
             return {"kind": genre, "value": bool(brut)}
         if genre in ("string", "source"):
@@ -111,11 +119,14 @@ def _indicateur(recu: dict, prises: set[str]) -> dict:
     return {
         "id": _cle(recu.get("id"), prises),
         "nom": nom,
-        # Un modèle suit les mises à jour du site ; un script collé est gardé tel quel.
+        # Un modèle suit les mises à jour du site ; un script à soi est gardé avec la configuration.
         "modele": "" if source.strip() else modele,
-        # D'où vient le script : un fichier, ou la fiche d'un script de Pine Studio.
-        "origine": str(recu.get("origine") or "")[:200],
         "source": source if source.strip() else "",
+        # La fiche du script de Pine Studio dont il vient, s'il en vient, et s'il faut en prendre chaque
+        # nouvelle version : la dernière date de `version_ms`.
+        "origine": str(recu.get("origine") or "")[:200] if source.strip() else "",
+        "suit": bool(recu.get("suit", True)),
+        "version_ms": criteres.entier(recu.get("version_ms"), 0, 0, 1 << 53),
         "reglages": reglages_propres(recu.get("reglages")),
         "criteres": [_critere(c, prises) for c in siens],
     }
