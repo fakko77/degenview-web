@@ -29,7 +29,7 @@ from starlette.websockets import WebSocket
 from . import modeles, reglages_scan, relais
 from .acces import COOKIE, DUREE_S, Acces, Coffre
 from .alertes import Alertes
-from .broker import Broker, ConnexionEnCours, PasConnecte, Refus
+from .broker import PRESSEE, Broker, ConnexionEnCours, PasConnecte, Refus
 from .moteur import Moteur
 from .notifications import Notifications
 from .scanner import Scanner
@@ -209,6 +209,7 @@ async def broker_lit(requete: Request) -> Response:
         return JSONResponse(b.etat())
     corps = await corps_json(requete)
     nom = str(corps.get("name") or "")
+    PRESSEE.set(True)
     try:
         if route == "symbols":
             b._exige()
@@ -374,6 +375,7 @@ async def scanner_pas(requete: Request) -> Response:
     date, sens = moment(recu.get("date")), {"-1": -1, "0": 0, "1": 1}.get(recu.get("sens", ""))
     if date is None or sens is None:
         return refus(400, "Cette date est illisible.")
+    PRESSEE.set(True)
     return JSONResponse({"date": await scanner.replay.pas(date, recu.get("unite", ""), sens, recu.get("actif", ""))})
 
 

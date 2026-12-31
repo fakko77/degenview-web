@@ -327,7 +327,7 @@ class Scanner:
 
     def a_de_la_place(self) -> bool:
         """Un script de plus peut rester en vie."""
-        return self._poste.memoire + self.replay.poste.memoire < self._budget
+        return self._poste.memoire + self.replay.memoire < self._budget
 
     def deborde(self, poste: Poste) -> None:
         """Un moteur s'est arrêté : le prochain gardera moins, si c'est la mémoire qui a manqué."""
@@ -465,8 +465,9 @@ class Scanner:
             return {**ligne, "erreur": "Ton broker n'a pas ce symbole."}
         decimales = infos["digits"] if infos else 5
         calcules, cotes, courant = [], {}, prix
+        juges: dict[str, dict[str, tuple[float, Avis]]] = {sens: {} for sens in SENS}
         for sens in SENS:
-            avis, notes = [], []
+            avis = []
             for indicateur, critere in voulus:
                 place = places[indicateur, actif, critere["unite"] or unite]
                 lu = self._avis(place, critere, sens, partiel, prix)
@@ -475,14 +476,15 @@ class Scanner:
                     courant = place.releve["close"] if courant is None else courant
                 if lu is None:
                     continue
-                notes.append((critere["poids"], lu))
+                juges[sens][critere["id"]] = critere["poids"], lu
                 avis.append({
                     "id": critere["id"], "nom": critere["nom"], "poids": critere["poids"], "unite": critere["unite"],
                     "etat": lu.etat, "credit": round(lu.credit, 3), "detail": lu.detail,
                 })
-            cotes[sens] = {"note": criteres.note(notes), "criteres": avis}
+            cotes[sens] = {"note": criteres.note(list(juges[sens].values())), "criteres": avis}
         return {
             **ligne, "prix": None if courant is None else f"{courant:.{decimales}f}", **cotes,
+            "meilleur": criteres.meilleur(juges),
             "pret": all(a["etat"] != "attente" for s in SENS for a in cotes[s]["criteres"]),
             "calcule_ms": int(min(calcules) * 1000) if calcules else 0,
         }

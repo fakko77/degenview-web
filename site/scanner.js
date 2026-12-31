@@ -18,9 +18,7 @@ let etat = null;
 /** Le ou les sens à montrer pour un actif : par défaut celui où le set-up est le plus avancé. */
 function sensMontres(ligne) {
   if (vue.sens === "deux") return ["achat", "vente"];
-  if (vue.sens !== "meilleur") return [vue.sens];
-  const force = (sens) => ligne[sens].note * 100 + ligne[sens].criteres.filter((c) => c.etat === "valide").length;
-  return [force("vente") > force("achat") ? "vente" : "achat"];
+  return [vue.sens === "meilleur" ? ligne.meilleur : vue.sens];
 }
 
 function creeRangee(ligne, sens) {

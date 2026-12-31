@@ -199,7 +199,7 @@ function duGraphique(ind, d, prend) {
 
 const GENRES = {
   signal: ["Un signal", "Une condition d'alerte ou une flèche du script : une divergence, un croisement."],
-  zone: ["Une zone", "Le prix dans un cadre dessiné par le script, ou proche : un support, une résistance, un order block."],
+  zone: ["Une zone", "Le prix dans un cadre dessiné par le script, proche, ou qui vient de le toucher : un support, une résistance, un order block."],
   courbe: ["Une courbe", "Le prix proche d'une courbe, au-delà, ou du bon côté : une bande de Bollinger, une moyenne."],
   valeur: ["Une valeur", "Une courbe du script au-dessus ou en dessous d'un seuil : un RSI sous 30."],
 };
@@ -212,9 +212,10 @@ export function regleNeuve(genre, d) {
     const tous = signaux(d), cote = (dit) => ({
       noms: tous.filter((n) => dit.test(n) && !FORME.test(n)), formation: tous.filter((n) => dit.test(n) && FORME.test(n)), mots: [],
     });
-    return { genre, fenetre: 5, oppose: true, achat: cote(HAUSSE), vente: cote(BAISSE) };
+    return { genre, fenetre: 5, oppose: true, sans_attendre: false, achat: cote(HAUSSE), vente: cote(BAISSE) };
   }
-  if (genre === "zone") return { genre, camp: "position", mots: [], sans: [], lignes: false, finies: false, distance: 0.25, approche: 1.5, achat: { mots: [] }, vente: { mots: [] } };
+  if (genre === "zone") return { genre, camp: "position", mots: [], sans: [], lignes: false, finies: false, distance: 0.25, approche: 1.5, fenetre: 8, milieu: "libre",
+    achat: { mots: [] }, vente: { mots: [] } };
   if (genre === "courbe") return { genre, place: "proche_exces", distance: 0.25, approche: 1, fenetre: 1,
     achat: { courbes: d.plots.filter((n) => /\b(basse?|low(er)?|inf)/i.test(n)) }, vente: { courbes: d.plots.filter((n) => /\b(haute?|up(per)?|sup|high)/i.test(n)) } };
   return { genre, fenetre: 1, marge: 0, achat: { courbe: d.plots[0] ?? "", test: "<=", seuil: 30 }, vente: { courbe: d.plots[0] ?? "", test: ">=", seuil: 70 } };
@@ -233,23 +234,28 @@ function roles(regle, champs, noms, options) {
   }));
 }
 const ROLES_SIGNAL = [[[], "Ignoré"], [["achat.noms"], "Achat"], [["vente.noms"], "Vente"], [["achat.formation"], "Achat en formation"], [["vente.formation"], "Vente en formation"], [["achat.noms", "vente.noms"], "Achat et vente"]];
+const MILIEUX = [["libre", "Peu importe"], ["avant", "Pas touché avant cette visite"], ["jamais", "Jamais touché, même maintenant"]];
 const ROLES_COURBE = [[[], "Ignorée"], [["achat.courbes"], "Achat"], [["vente.courbes"], "Vente"], [["achat.courbes", "vente.courbes"], "Achat et vente"]];
 
 function editeRegle(r, d, refait) {
   const distances = [
     champ("Validé à moins de (ATR)", chiffre(r.distance, (v) => { r.distance = v; }, { min: 0, max: 50, step: 0.05 }), "ATR : l'amplitude moyenne d'une bougie."),
     champ("En approche à moins de (ATR)", chiffre(r.approche, (v) => { r.approche = v; }, { min: 0, max: 100, step: 0.1 }))];
-  const fenetre = (nom) => champ(nom, chiffre(r.fenetre, (v) => { r.fenetre = Math.round(v); }, { min: 1, max: 200, step: 1 }));
+  const fenetre = (nom, min = 1, aide = "") => champ(nom, chiffre(r.fenetre, (v) => { r.fenetre = Math.round(v); }, { min, max: 200, step: 1 }), aide);
   if (r.genre === "signal") return [
     roles(r, ["noms", "formation"], signaux(d), ROLES_SIGNAL),
     el("div", { class: "rang", style: "margin-top:14px" }, fenetre("Valable pendant (bougies)"),
-      coche("Un signal opposé plus récent l'annule", r.oppose, (v) => { r.oppose = v; })),
+      coche("Un signal opposé plus récent l'annule", r.oppose, (v) => { r.oppose = v; }),
+      coche("Compter en entier dès sa formation", r.sans_attendre, (v) => { r.sans_attendre = v; },
+        "Sans attendre les bougies qui le confirment. Il vient plus tôt, mais peut encore disparaître.")),
     el("div", { class: "rang" },
       champ("Achat : mots dans une alerte ou une étiquette", mots(r.achat.mots, (v) => { r.achat.mots = v; }, "séparés par des virgules"), "", "large"),
       champ("Vente : mots dans une alerte ou une étiquette", mots(r.vente.mots, (v) => { r.vente.mots = v; }, "séparés par des virgules"), "", "large"))];
   if (r.genre === "zone") return [
     el("div", { class: "rang", style: "margin-top:14px" },
-      champ("Le sens d'une zone", choix([["mots", "D'après son texte"], ["position", "D'après sa place : sous le prix, achat ; au-dessus, vente"]], r.camp, (v) => { r.camp = v; refait(); }), "", "large"), distances),
+      champ("Le sens d'une zone", choix([["mots", "D'après son texte"], ["position", "D'après sa place : sous le prix, achat ; au-dessus, vente"]], r.camp, (v) => { r.camp = v; refait(); }), "", "large"), distances,
+      fenetre("Validé après un contact pendant (bougies)", 0, "Le prix est entré dans la zone, puis en est reparti sans la traverser. 0 : la zone ne compte que tant que le prix y est."),
+      champ("Le 50 % de la zone", choix(MILIEUX, r.milieu, (v) => { r.milieu = v; }), "Le milieu de la zone. S'il a déjà été touché, la zone n'est plus validée.")),
     r.camp === "mots" ? el("div", { class: "rang" },
       champ("Achat : la zone dit", mots(r.achat.mots, (v) => { r.achat.mots = v; }, "Support, OB haussier"), "Un de ces mots suffit. Une couleur marche aussi : #00AA88.", "large"),
       champ("Vente : la zone dit", mots(r.vente.mots, (v) => { r.vente.mots = v; }, "Résistance, OB baissier"), "", "large")) : null,
@@ -334,7 +340,7 @@ function montreEssai(e, ind, date) {
       date === null ? null : [el("dt", {}, "Date"), el("dd", {}, quandEcrit(date))],
       el("dt", {}, "Prix"), el("dd", {}, `${nombre(e.prix, 5)}, ATR ${nombre(e.atr ?? 0, 5)}, ${pluriel(e.bougies, "bougie")}`),
       liste("Signaux", e.signaux, (s) => `${s.nom} : ${s.ages.map(ilYA).join(", ")}`),
-      liste("Zones", e.zones, (z) => `${z.texte || "sans texte"} : ${nombre(z.bas, 5)} à ${nombre(z.haut, 5)}${z.finie ? " (terminée)" : ""}${z.sens.length ? ` → ${z.sens.map((s) => NOMS[s].toLowerCase()).join(" et ")}` : ""}`),
+      liste("Zones", e.zones, (z) => `${z.texte || "sans texte"} : ${nombre(z.bas, 5)} à ${nombre(z.haut, 5)}${z.finie ? " (terminée)" : ""}${z.entamee ? ", 50 % déjà touché" : ""}${z.sens.length ? ` → ${z.sens.map((s) => NOMS[s].toLowerCase()).join(" et ")}` : ""}`),
       liste("Étiquettes", e.etiquettes, (x) => `${x.texte}, ${ilYA(x.age)}`),
       liste("Courbes", e.courbes, (c) => `${c.nom} : ${c.valeur === null ? "vide" : nombre(c.valeur, 5)}`)),
     e.manquantes.length ? el("p", { class: "aide" }, `Séries absentes chez ton broker : ${e.manquantes.join(", ")}.`) : null,

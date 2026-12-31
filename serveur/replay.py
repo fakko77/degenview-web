@@ -2,7 +2,9 @@
 
 Il suit le replay de DegenView. Rien de ce qui est arrivé après la date n'entre dans un calcul : les
 bougies s'arrêtent là, et celle qui était alors en cours est refaite avec les plus fines déjà fermées.
-Le moteur avance avec la date : un pas en avant ne calcule que les bougies nouvelles.
+
+Une date neuve demande des milliers de bougies à chaque script : plusieurs moteurs se partagent les actifs.
+Ils avancent avec la date : un pas en avant ne calcule que les bougies nouvelles.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import calendar
 import contextlib
 import json
 import logging
+import os
 import threading
 import time
 import zlib
@@ -49,6 +52,8 @@ ATTENTE_S = 1.5
 GARDES = 400
 # Sans page pour regarder, tout est oublié ; plus vite si une autre regarde le direct.
 OUBLI_S, CEDE_S = 600, 60
+# Combien de moteurs, au plus.
+MOTEURS = 4
 
 Bougie = tuple[int, float, float, float, float, float]
 
@@ -66,6 +71,11 @@ def fond(ouverture: int, bougies: Iterable[Bougie]) -> Bougie:
     lues = list(bougies)
     hauts, bas = max(b[2] for b in lues), min(b[3] for b in lues)
     return ouverture, lues[0][1], hauts, bas, lues[-1][4], sum(b[5] for b in lues)
+
+
+def moteurs_de_la_machine() -> int:
+    """La moitié de ses cœurs : le reste est au navigateur, aux alertes et aux graphiques."""
+    return min(max((os.cpu_count() or 1) // 2, 1), MOTEURS)
 
 
 class Bande:
@@ -95,12 +105,13 @@ class Bande:
 
 class Archive:
     """Les bougies du broker autour d'une date, lues une seule fois. Elle en lit d'avance, mais ne rend
-    jamais rien de ce qui s'est ouvert, ou passé, après l'heure demandée."""
+    jamais rien de ce qui s'est ouvert, ou passé, après l'heure demandée. Plusieurs fils s'en servent."""
 
     def __init__(self, lit: Callable[[str, str, int, int], list[tuple]], heure: Callable[[], float]):
         self._lit, self._heure = lit, heure
         self._bandes: dict[tuple[str, str], Bande] = {}
-        self._verrou = threading.Lock()
+        # Un par série : attendre le broker pour l'une ne retient pas les autres.
+        self._verrous: dict[tuple[str, str], threading.Lock] = {}
 
     def vide(self) -> None:
         self._bandes = {}
@@ -137,7 +148,7 @@ class Archive:
             # Les nuits et les week-ends n'ont pas de bougies : on lit plus large que le compte.
             return int(combien * duree * 1.6) + 4 * JOUR
 
-        with self._verrou:
+        with self._verrous.setdefault((nom, unite), threading.Lock()):
             bande = self._bandes.get((nom, unite))
             depart = max(jusqua - etendue(nombre) if depuis is None else depuis, 0)
             if bande is None or depart > bande.a or jusqua < bande.de:
@@ -164,7 +175,8 @@ class Archive:
         """Lit la suite, et rend à part ce qui peut encore changer : une bougie en cours, ou à peine
         fermée. Une réponse vide ne prouve rien : elle se redemandera."""
         a = jusqua + AVANCE * duree
-        lues = self._lit(nom, unite, bande.a, a)
+        # Les deux heures comptent dans une lecture : celle qui s'ouvre à `a` viendra avec la suivante.
+        lues = self._lit(nom, unite, bande.a, a - 1)
         sur = int(self._heure()) - REPOS_S
         sures = [b for b in lues if fin_de(unite, b[0]) <= sur]
         if lues:
@@ -177,14 +189,18 @@ class Replay:
     def __init__(self, scanner: Scanner, fabrique: Callable | None):
         self._scanner = scanner
         self._broker = scanner.broker
-        self.poste = Poste("backtest", fabrique, self._bougies, scanner.broker)
         self.archive = Archive(self._lit, scanner.broker.heure)
+        self.postes = [
+            Poste(f"backtest-{n}", fabrique, self.archive.bougies, scanner.broker) for n in range(moteurs_de_la_machine())
+        ]
         self._boucle: asyncio.AbstractEventLoop | None = None
         self._tache: asyncio.Task | None = None
         self._reveil = asyncio.Event()
         self._fini = asyncio.Event()
         # `Place.calcule` est ici la date dont parle son relevé.
         self._places: dict[tuple[str, str, str], Place] = {}
+        # Celles de chaque moteur : un actif a toujours le même, qui garde ses scripts en vie.
+        self._parts: list[dict[tuple[str, str, str], Place]] = [{} for _ in self.postes]
         # Les dates demandées, en ms UTC : quand chacune est arrivée, et la dernière fois qu'on l'a voulue.
         self._demandes: dict[int, list[float]] = {}
         self._vu = -1e9
@@ -192,13 +208,17 @@ class Replay:
         # Les tableaux finis, et le dernier d'entre eux.
         self._faits: dict[int, bytes] = {}
         self._dernier: int | None = None
-        self._echec = ""
         self.panne = ""
 
     @property
     def actif(self) -> bool:
         """Une page regarde le passé, ou le regardait il y a peu."""
         return bool(self._demandes)
+
+    @property
+    def memoire(self) -> int:
+        """Ce que ses moteurs occupent, en octets."""
+        return sum(poste.memoire for poste in self.postes)
 
     def demarre(self) -> None:
         self._boucle = asyncio.get_running_loop()
@@ -209,18 +229,23 @@ class Replay:
             self._tache.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._tache
-        self.poste.ferme()
+        for poste in self.postes:
+            poste.ferme()
 
     def range(self, changes: set[str]) -> None:
         """La configuration a changé, et avec elle les scripts de ces indicateurs."""
         self._places = self._scanner.a_tenir(self._places, changes)
+        actifs = dict.fromkeys(place.actif for place in self._places.values())
+        chez = {actif: rang % len(self.postes) for rang, actif in enumerate(actifs)}
+        self._parts = [{c: p for c, p in self._places.items() if chez[p.actif] == n} for n in range(len(self.postes))]
         self._faits, self._dernier = {}, None
         self._reveil.set()
 
     def oublie(self) -> None:
         """Repart de rien : un autre compte a d'autres bougies, et une page fermée n'a plus besoin de rien."""
         self.archive.vide()
-        self.poste.libere()
+        for poste in self.postes:
+            poste.libere()
         self._places = {}
         self.range(set())
 
@@ -230,14 +255,6 @@ class Replay:
         """Appelé par l'archive, depuis le fil d'un moteur."""
         assert self._boucle is not None
         return asyncio.run_coroutine_threadsafe(self._broker.entre(nom, unite, de, a), self._boucle).result(90)
-
-    def _bougies(self, nom: str, unite: str, nombre: int, depuis: int | None, jusqua: int) -> list[Bougie]:
-        try:
-            return self.archive.bougies(nom, unite, nombre, depuis, jusqua)
-        except Exception as erreur:
-            # Un script peut tourner sans cette série : le tableau, lui, ne doit pas être gardé ainsi.
-            self._echec = str(erreur) or "Le broker met trop de temps à répondre."
-            raise
 
     async def pas(self, date: int, unite: str, sens: int, actif: str) -> int:
         """Quand se ferme la bougie d'après (`sens` 1), d'avant (-1), ou la dernière fermée à cette date
@@ -259,10 +276,10 @@ class Replay:
 
     # --- calcul ------------------------------------------------------------------------------------
 
-    def _connues(self) -> list[Place]:
-        """Ce qu'il y a à calculer, l'actif que la page regarde d'abord."""
-        places = [p for p in self._places.values() if p.actif in self._broker.symboles]
-        return sorted(places, key=lambda p: p.actif != self._devant)
+    def _connues(self, places: dict) -> list[Place]:
+        """Ce qu'il y a à calculer là-dedans, l'actif que la page regarde d'abord."""
+        connues = [p for p in places.values() if p.actif in self._broker.symboles]
+        return sorted(connues, key=lambda p: p.actif != self._devant)
 
     def _voulue(self) -> int | None:
         """La date à calculer : la dernière arrivée, puis celles que d'autres pages attendent encore."""
@@ -281,7 +298,7 @@ class Replay:
         if dernier is None or dernier not in self._faits or not dernier < date:
             return False
         return date - dernier <= PAS * 1000 * self._scanner.plus_petite() and all(
-            p.gardee or p.erreur or p.releve and p.releve["error"] for p in self._connues()
+            p.gardee or p.erreur or p.releve and p.releve["error"] for p in self._connues(self._places)
         )
 
     async def _veille(self) -> None:
@@ -312,21 +329,16 @@ class Replay:
             self.oublie()
 
     async def _passe(self, date: int) -> None:
-        """Tous les calculs à cette date, puis son tableau. Une autre date voulue entre-temps arrête celle-ci,
-        sauf pendant un petit pas : un replay qui avance vite n'aurait jamais de tableau."""
+        """Tous les calculs à cette date, chaque moteur les siens, puis son tableau."""
         places, petit = self._places, self._suite(date)
-        for essai in range(2):
-            for place in self._connues():
-                if place.calcule == date / 1000 and not (essai and place.rates):
-                    continue
-                voulue = self._voulue()
-                if voulue != date and not (petit and voulue is not None and voulue > date):
-                    return
-                await self.poste.prepare()
-                await self._scanner.tient(self.poste, self._places)
-                if self._places is not places:
-                    return  # d'autres réglages
-                await self._calcule(place, date)
+        tours = [self._tour(poste, part, date, petit) for poste, part in zip(self.postes, self._parts) if part]
+        # Tous finis, même si l'un échoue : le passage suivant ne doit pas les trouver au travail.
+        finis = await asyncio.gather(*tours, return_exceptions=True)
+        for fini in finis:
+            if isinstance(fini, BaseException):
+                raise fini
+        if not all(finis):
+            return
         lignes = await self._scanner.lignes(places, self._cours(places, date))
         if self._places is places:
             self._faits = dict(list(self._faits.items())[1 - GARDES :])
@@ -334,24 +346,39 @@ class Replay:
             self._dernier = date
             self._fini.set()
 
-    async def _calcule(self, place: Place, date: int) -> None:
-        garde, self._echec = place.gardee or self._scanner.a_de_la_place(), ""
+    async def _tour(self, poste: Poste, part: dict, date: int, petit: bool) -> bool:
+        """La part d'un moteur. Une autre date voulue entre-temps l'arrête, et il rend faux, sauf pendant un
+        petit pas : un replay qui avance vite n'aurait jamais de tableau."""
+        for essai in range(2):
+            for place in self._connues(part):
+                if place.calcule == date / 1000 and not (essai and place.rates):
+                    continue
+                voulue = self._voulue()
+                if voulue != date and not (petit and voulue is not None and voulue > date):
+                    return False
+                await poste.prepare()
+                await self._scanner.tient(poste, part)
+                if not any(part is actuelle for actuelle in self._parts):
+                    return False  # d'autres réglages
+                await self._calcule(poste, part, place, date)
+        return True
+
+    async def _calcule(self, poste: Poste, part: dict, place: Place, date: int) -> None:
+        garde = place.gardee or self._scanner.a_de_la_place()
         place.calcule, place.releve, place.rates, place.erreur = 0.0, None, 0, ""
         place.zones.clear()
         try:
-            releve, place.cout = await self.poste.scanne(
-                {**self._scanner.question(place), "past_ms": date, "keep": garde}
-            )
+            releve, place.cout = await poste.scanne({**self._scanner.question(place), "past_ms": date, "keep": garde})
         except Panne as erreur:
             journal.error("le moteur du backtest s'est arrêté, je le relance : %s", erreur)
-            self._scanner.deborde(self.poste)
-            for autre in self._places.values():
+            self._scanner.deborde(poste)
+            for autre in part.values():
                 autre.gardee = False
             place.rates, place.erreur = 1, "Le moteur s'est arrêté sur cet indicateur."
         else:
-            if self._echec or releve["data"] != "ready":
+            if poste.echec or releve["data"] != "ready":
                 place.gardee = False
-                place.rates, place.erreur = 1, self._echec or "Ton broker n'a pas ces bougies à cette date."
+                place.rates, place.erreur = 1, poste.echec or "Ton broker n'a pas ces bougies à cette date."
             else:
                 place.releve, place.gardee = releve, garde and not releve["error"]
         place.calcule = date / 1000
@@ -385,7 +412,7 @@ class Replay:
             self._fini.clear()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._fini.wait(), reste)
-        places, connues = self._places, self._connues()
+        places, connues = self._places, self._connues(self._places)
         faites = connues if date in self._faits else [p for p in connues if p.calcule == date / 1000]
         montree = self._dernier if date not in self._faits and self._suite(date) else date
         if montree in self._faits:

@@ -27,6 +27,14 @@ journal = logging.getLogger("degenview-web.moteur")
 MEMOIRE_MAX = 1536 * 1024 * 1024
 # Les alertes et le scanner ont chacun leur moteur : un seul compile le module, les autres le relisent.
 _COMPILATION = threading.Lock()
+# L'heure en millisecondes, sans passer par Python : un script qui tourne la demande des milliers de fois, et
+# Python ne répond qu'à un fil à la fois. Plusieurs moteurs passeraient leur temps à s'attendre.
+HORLOGE = """(module
+  (import "wasi_snapshot_preview1" "clock_time_get" (func $heure (param i32 i64 i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "now_ms") (result f64)
+    (drop (call $heure (i32.const 0) (i64.const 1) (i32.const 0)))
+    (f64.div (f64.convert_i64_u (i64.load (i32.const 0))) (f64.const 1000000))))"""
 
 # Symbole, unité, nombre, « à partir de » ; pour un moment passé, aussi « jusqu'à ».
 Bougies = Callable[..., list[tuple]]
@@ -37,7 +45,8 @@ class Panne(Exception):
 
 
 class Moteur:
-    def __init__(self, fichier: Path, cache: Path, bougies: Bougies, heure: Callable[[], float] = time.time):
+    def __init__(self, fichier: Path, cache: Path, bougies: Bougies, heure: Callable[[], float] | None = None):
+        """`heure` : une autre horloge que celle de la machine."""
         self._bougies = bougies
         self._heure = heure
         self._verrou = threading.Lock()
@@ -69,14 +78,23 @@ class Moteur:
         self._magasin = wasmtime.Store(self._machine)
         self._magasin.set_limits(memory_size=MEMOIRE_MAX)
         lien = wasmtime.Linker(self._machine)
-        i32, i64, f64 = wasmtime.ValType.i32(), wasmtime.ValType.i64(), wasmtime.ValType.f64()
-        lien.define_func("host", "now_ms", wasmtime.FuncType([], [f64]), lambda: self._heure() * 1000.0)
+        i32, i64 = wasmtime.ValType.i32(), wasmtime.ValType.i64()
+        lien.define(self._magasin, "host", "now_ms", self._horloge())
         lien.define_func("host", "bars", wasmtime.FuncType([i32, i32], [i64]), self._donne, access_caller=True)
         lien.define_func("host", "log", wasmtime.FuncType([i32, i32], []), self._note, access_caller=True)
         exports = lien.instantiate(self._magasin, self._module).exports(self._magasin)
         self._memoire, self._alloue = exports["memory"], exports["alloc"]
         self._libere, self._appelle = exports["free"], exports["call"]
         exports["start"](self._magasin)
+
+    def _horloge(self) -> wasmtime.Func:
+        if heure := self._heure:
+            return wasmtime.Func(self._magasin, wasmtime.FuncType([], [wasmtime.ValType.f64()]), lambda: heure() * 1000.0)
+        # Ce petit module a droit à l'horloge de la machine ; celui des scripts ne voit que `now_ms`.
+        self._magasin.set_wasi(wasmtime.WasiConfig())
+        lien = wasmtime.Linker(self._machine)
+        lien.define_wasi()
+        return lien.instantiate(self._magasin, wasmtime.Module(self._machine, HORLOGE)).exports(self._magasin)["now_ms"]
 
     def _note(self, appelant, adresse: int, longueur: int) -> None:
         texte = bytes(appelant["memory"].read(appelant, adresse, adresse + longueur)).decode("utf-8", "replace")
@@ -160,10 +178,20 @@ class Poste:
         self.moteur: Moteur | None = None
         # Ce que le moteur occupe, en octets.
         self.memoire = 0
+        # Les bougies qui ont manqué à son dernier calcul : le script a pu tourner sans, et ne rien en dire.
+        self.echec = ""
         # Le compte qu'il connaît, et la liste des scripts qu'il garde en vie.
         self._session: str | None = None
         self._tenus: object = None
         self._verrou = asyncio.Lock()
+
+    def _lit(self, *demande, **passe) -> list[tuple]:
+        """Appelé par le moteur, depuis son fil."""
+        try:
+            return self._bougies(*demande, **passe)
+        except Exception as erreur:
+            self.echec = str(erreur) or "Le broker met trop de temps à répondre."
+            raise
 
     async def fait(self, action: Callable, *valeurs):
         """Dans le fil du moteur, où attendre le broker ne bloque personne d'autre."""
@@ -178,7 +206,7 @@ class Poste:
         assert self._fabrique is not None
         async with self._verrou:
             if self.moteur is None:
-                self.moteur = await self.fait(self._fabrique, self._bougies)
+                self.moteur = await self.fait(self._fabrique, self._lit)
                 self._session = self._tenus = None
             if marche and self._session != self._broker.session:
                 await presente(self.demande, self._broker)
@@ -196,7 +224,7 @@ class Poste:
         assert moteur is not None
 
         def passe() -> tuple[dict, float, int]:
-            debut = time.thread_time()
+            self.echec, debut = "", time.thread_time()
             rendu = moteur.demande({"op": "scan", **question})["scan"]
             return rendu, time.thread_time() - debut, moteur.memoire()
 

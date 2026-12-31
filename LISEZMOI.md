@@ -99,8 +99,24 @@ actif, le tableau montre :
 - **« Ouvrir »** : l'actif s'affiche dans DegenView, toujours dans le même onglet, avec les indicateurs
   du graphique que tu regardais.
 
-Un critère en formation compte pour une partie de son poids. C'est un signal de la bougie en cours, qui
-peut encore disparaître, ou un prix qui s'approche d'une zone.
+Un critère en formation compte pour une partie de son poids. C'est un signal qui peut encore disparaître,
+ou un prix qui s'approche d'une zone. Une divergence, par exemple, se forme dès son dernier sommet, et se
+confirme quelques bougies plus tard. « Compter en entier dès sa formation », dans son critère, lui donne tout
+son poids sans attendre.
+
+Une zone que le prix vient de toucher reste validée pendant 8 bougies, même s'il en est reparti, tant qu'il
+ne l'a pas traversée : le reste du set-up se confirme souvent après. Ce nombre se change dans le critère.
+
+Une zone dont le milieu a déjà été touché peut ne plus compter. « Le 50 % de la zone », dans son critère, a
+trois choix :
+
+- **Peu importe** : la zone compte toujours ;
+- **Pas touché avant cette visite** : elle ne compte plus si le prix y est déjà revenu une fois jusqu'au milieu
+  depuis qu'elle existe. Le passage en cours, lui, peut aller aussi loin qu'il veut ;
+- **Jamais touché, même maintenant** : elle ne compte plus dès que le prix en touche le milieu.
+
+Avec « Meilleur sens », le tableau montre l'achat ou la vente, selon la note la plus haute. À égalité,
+c'est le sens dont les critères sont le plus près d'être remplis.
 
 ### Tester le scan en backtest
 
@@ -150,7 +166,7 @@ plusieurs critères, avec leur poids :
 | Critère | Ce qu'il cherche |
 | --- | --- |
 | Signal | Une `alertcondition()`, une flèche ou une `alert()` : divergence, croisement |
-| Zone | Le prix dans un cadre dessiné par le script, ou proche : support, order block |
+| Zone | Le prix dans un cadre dessiné par le script, proche, ou qui vient de le toucher : support, order block |
 | Courbe | Le prix proche d'une courbe, au-delà, ou du bon côté : bande de Bollinger, moyenne |
 | Valeur | Une courbe au-dessus ou en dessous d'un seuil : RSI sous 30 |
 
@@ -180,6 +196,11 @@ veulent dire vente. « Tester » liste les textes que ton script écrit.
   suivants cherchent ailleurs.
 - La première ouverture télécharge une dizaine de Mo. Ensuite, l'appareil les garde jusqu'à la
   prochaine mise à jour du site.
+- Sur un long historique, les indicateurs d'un graphique s'affichent en deux temps : d'abord ce qu'ils
+  donnent sur les 1 500 dernières bougies, puis le calcul complet, quelques secondes après. Une zone
+  ancienne peut donc arriver en second.
+- La toute première fois qu'un actif est ouvert, ton broker met quelques secondes à préparer son histoire.
+  Ensuite, il répond tout de suite. Ce que demande une page passe avant le scanner et les alertes.
 - L'interface de DegenView est en anglais.
 
 ## Entretenir

@@ -160,6 +160,47 @@ async def test_les_notes_suivent_le_prix_sans_recalcul(monde, broker, terminal):
     assert scanner._places["fixe", "EURUSD", "1h"].calcule == calcule
 
 
+CADRES = '''//@version=6
+indicator("Cadres", overlay = true)
+if barstate.islast
+    box.new(bar_index - 30, 1.6, bar_index, 1.4, text = "Haut")
+    box.new(bar_index - 30, 0.7, bar_index, 0.5, text = "Bas")
+'''
+
+
+def cadres(**regle):
+    """Un seul critère : une zone de vente loin au-dessus du prix, une d'achat loin en dessous."""
+    zone = {"genre": "zone", "distance": 0, "approche": 0, "achat": {"mots": ["Bas"]}, "vente": {"mots": ["Haut"]}, **regle}
+    return {"actifs": ["EURUSD"], "indicateurs": [{**indicateur(CADRES), "criteres": [{"id": "z", "nom": "Zone", "poids": 60, "regle": zone}]}]}
+
+
+async def test_une_zone_quittee_reste_validee(monde, terminal):
+    terminal.forces["EURUSD"] = 1.5
+    scanner = monde()
+    scanner.regle(cadres())
+    dedans = ligne(await pret(scanner), "EURUSD")
+    assert dedans["vente"]["criteres"][0]["detail"] == "dans « Haut »" and dedans["meilleur"] == "vente"
+    terminal.forces["EURUSD"] = 1.2
+    dehors = ligne(await etat_quand(scanner, lambda e: ligne(e, "EURUSD")["prix"] == "1.20000"), "EURUSD")
+    assert dehors["vente"]["note"] == 100 and dehors["achat"]["note"] == 0 and dehors["meilleur"] == "vente"
+    assert dehors["vente"]["criteres"][0]["detail"].endswith("ATR de « Haut », touchée sur la bougie en cours")
+
+
+async def test_a_note_egale_la_page_recoit_le_sens_le_plus_proche(monde, terminal):
+    scanner = monde()
+    scanner.regle(cadres(fenetre=0))
+    li = ligne(await pret(scanner), "EURUSD")
+    assert li["achat"]["note"] == li["vente"]["note"] == 0 and li["meilleur"] == "vente"  # 0,3 au-dessus, 0,4 en dessous
+    terminal.forces["EURUSD"] = 0.9
+    li = ligne(await etat_quand(scanner, lambda e: ligne(e, "EURUSD")["prix"] == "0.90000"), "EURUSD")
+    assert li["achat"]["note"] == li["vente"]["note"] == 0 and li["meilleur"] == "achat"
+    # Les bougies passées ne viennent que si une zone doit s'en souvenir.
+    assert not scanner._places["fixe", "EURUSD", "1h"].releve["ranges"]
+    scanner.regle(cadres(fenetre=8))
+    await pret(scanner)
+    assert scanner._places["fixe", "EURUSD", "1h"].releve["ranges"]
+
+
 async def test_un_changement_ne_recalcule_que_ce_qu_il_touche(monde):
     scanner = monde()
     config = {"actifs": ["EURUSD", "GBPUSD"], "indicateurs": [indicateur(), indicateur(cle="autre")]}

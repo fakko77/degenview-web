@@ -16,6 +16,7 @@ import random
 import struct
 import time
 import zlib
+from itertools import groupby
 
 from pymt5.constants import PROP_FIXED_STRING, PROP_I32, PROP_U16
 from pymt5.crypto import AESCipher, initial_cipher
@@ -35,6 +36,8 @@ SYMBOLES = {
     "US500": (5, 2, "Indices\\US500", "US 500 Cash", 6000.0),
 }
 SEMAINE = 7 * 86400
+# Comme chez MetaTrader, où toutes les unités viennent des mêmes prix : celles-ci s'assemblent.
+ASSEMBLEES = {60: 30, 240: 30, 10080: 1440}
 
 
 def decalage(utc: float) -> int:
@@ -60,6 +63,7 @@ class FauxTerminal:
     def __init__(self, serveur="VantageInternational-Demo", login=12345678, mot_de_passe="motdepasse", toujours_ouvert=True, long=False):
         self.serveur, self.login, self.mot_de_passe = serveur, login, mot_de_passe
         self.commandes: list[int] = []
+        self.lectures: list[tuple[str, int]] = []  # les bougies demandées : symbole, unité en minutes
         self.entetes: list[dict] = []
         self.connexions: set = set()
         self.forces: dict[str, float] = {}
@@ -87,11 +91,12 @@ class FauxTerminal:
     def bougies(self, nom: str, minutes: int, de: int, a: int) -> list[tuple]:
         duree = minutes * 60
         a = min(a, int(self.maintenant()))
-        debut = de + (-de) % duree if minutes < 10080 else de
-        if minutes == 10080:
-            debut = de + (-(de + 4 * 86400)) % SEMAINE  # semaines ouvertes le dimanche
-        elif minutes == 43200:
-            debut = None
+        if minutes in ASSEMBLEES:
+            recul = 4 * 86400 if duree == SEMAINE else 0  # semaines ouvertes le dimanche
+            fines = self.bougies(nom, ASSEMBLEES[minutes], de + -(de + recul) % duree, a - (a + recul) % duree + duree - 1)
+            groupes = [(o, list(zip(*groupe))) for o, groupe in groupby(fines, lambda b: b[0] - (b[0] + recul) % duree)]
+            return [(o, g[1][0], max(g[2]), min(g[3]), g[4][-1], sum(g[5]), sum(g[6])) for o, g in groupes]
+        debut = None if minutes == 43200 else de + -de % duree
         lignes = []
         ouvertures = []
         if debut is None:
@@ -117,6 +122,10 @@ class FauxTerminal:
                 points.append(force)
             lignes.append((o, points[0], max(points), min(points), points[-1], 10 + len(points) * minutes, 3))
         return lignes
+
+    def sert(self, nom: str, minutes: int, de: int, a: int) -> list[tuple]:
+        self.lectures.append((nom, minutes))
+        return self.bougies(nom, minutes, de, a)
 
     def prix_actuel(self, nom: str) -> float:
         return self.forces.get(nom, round(self.prix(nom, self.maintenant()), SYMBOLES[nom][1]))
@@ -198,7 +207,7 @@ class FauxTerminal:
                     nom, periode, de, a = SeriesCodec.parse(
                         charge, [(PROP_FIXED_STRING, "", 64), (PROP_U16, 0), (PROP_I32, 0), (PROP_I32, 0)]
                     )
-                    lignes = self.bougies(nom, PERIODES[periode], de, a)
+                    lignes = self.sert(nom, PERIODES[periode], de, a)
                     if self.plafond:
                         lignes = lignes[: self.plafond]
                     forme = "<i4dqiq" if self.long else "<i4dqi"

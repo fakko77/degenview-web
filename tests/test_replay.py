@@ -2,15 +2,17 @@
 
 import asyncio
 import random
+import threading
 import time
 from itertools import groupby
 
 import pytest
 
 from serveur import modeles
-from serveur.broker import MINUTES, PLIAGE, PasConnecte, Refus
-from serveur.moteur import Moteur
-from serveur.replay import Archive, fin_de, fond
+from serveur import replay as backtest
+from serveur.broker import MINUTES, PLIAGE, PRESSEE, PasConnecte, Refus
+from serveur.moteur import Moteur, Panne
+from serveur.replay import AVANCE, Archive, fin_de, fond
 
 from .faux_terminal import decalage
 from .test_broker import attend
@@ -150,6 +152,27 @@ def test_l_archive_ne_relit_pas_ce_qu_elle_a(histoire):
     assert histoire.lectures - avant < 12
 
 
+@pytest.mark.parametrize("unite", ["M5", "M15", "M30"])
+def test_depasser_ce_qui_est_lu_d_avance_ne_double_aucune_bougie(histoire, unite):
+    duree = MINUTES[unite] * 60
+    debut = (histoire.fin - 6 * JOUR) // JOUR * JOUR + 12 * 3600 - AVANCE * duree
+    # Là où finit la première lecture : un jeudi à midi.
+    bord = debut + AVANCE * duree
+    assert any(b[0] == bord for b in histoire.fines)
+    chemins = {
+        "un saut": [debut, bord + 5 * duree],
+        "pas à pas": [debut, *range(bord - 2 * duree, bord + 4 * duree, duree)],
+        "au milieu d'une bougie": [debut, bord - 60, bord + 60, bord + duree + 60],
+        "deux sauts": [debut - AVANCE * duree // 2, debut, bord + duree],
+    }
+    for nom, dates in chemins.items():
+        archive = Archive(histoire.entre, lambda: histoire.fin)
+        for jusqua in dates:
+            attendues = [b[:6] for b in histoire.bougies(unite, jusqua - jusqua % 300)][-300:]
+            lues = archive.bougies("EURUSD", unite, 300, None, jusqua - jusqua % 300)
+            assert lues == attendues, (nom, jusqua)
+
+
 def test_une_bougie_a_peine_fermee_se_relit(histoire):
     maintenant = histoire.fin - 7 * JOUR
     archive = Archive(lambda n, u, de, a: [b for b in histoire.entre(n, u, de, a) if b[0] < maintenant], lambda: maintenant)
@@ -264,6 +287,45 @@ async def test_un_petit_pas_garde_l_ancien_tableau_un_saut_montre_le_nouveau_qui
     attente.set()
 
 
+async def test_plusieurs_moteurs_se_partagent_les_actifs(monde, module_compile, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(backtest, "moteurs_de_la_machine", lambda: 3)
+    actifs = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD"]
+    # Trois calculs doivent se trouver là ensemble pour que le premier d'entre eux avance.
+    ensemble, chez, casse = threading.Barrier(3, timeout=30), {}, []
+
+    class Suivi(Moteur):
+        def demande(self, question):
+            if question["op"] == "scan":
+                if not ensemble.broken and len(chez) < 3 and question["symbol"] not in chez:
+                    chez[question["symbol"]] = set()
+                    ensemble.wait()
+                chez.setdefault(question["symbol"], set()).add(self)
+                if casse == [question["symbol"]]:
+                    casse.clear()
+                    raise Panne("plus de mémoire")
+            return super().demande(question)
+
+    scanner = monde(lambda bougies: Suivi(WASM, module_compile, bougies))
+    scanner.regle({"actifs": actifs, "indicateurs": [indicateur(SUIT)]})
+    premier = await tableau(scanner, MIDI)
+    assert all(li["pret"] for li in premier["lignes"]) and len(scanner.replay.postes) == 3
+    await tableau(scanner, MIDI + H)
+    # Chacun garde les siens en vie ; le quatrième actif va chez le premier.
+    assert all(p.gardee for p in scanner.replay._places.values()) and [len(chez[a]) for a in actifs] == [1, 1, 1, 1]
+    assert chez["XAUUSD"] == chez["EURUSD"] and len(set.union(*chez.values())) == 3
+    assert scanner.replay.memoire == sum(p.memoire for p in scanner.replay.postes) > 0
+    # L'un s'arrête : un neuf reprend sa part, les autres ne perdent rien.
+    casse.append("GBPUSD")
+    apres = await tableau(scanner, MIDI + 2 * H)
+    assert not casse and all(li["pret"] and li["calcule_ms"] == (MIDI + 2 * H) * 1000 for li in apres["lignes"])
+    assert [len(chez[a]) for a in actifs] == [1, 2, 1, 1]
+    # Et d'un seul moteur, comme sur une petite machine, le même tableau.
+    monkeypatch.setattr(backtest, "moteurs_de_la_machine", lambda: 1)
+    seul = monde()
+    seul.regle({"actifs": actifs, "indicateurs": [indicateur(SUIT)]})
+    assert (await tableau(seul, MIDI))["lignes"] == premier["lignes"] and len(seul.replay.postes) == 1
+
+
 async def test_un_replay_qui_file_a_quand_meme_des_tableaux(monde):  # noqa: F811
     scanner = monde()
     scanner.regle({"actifs": ["EURUSD", "GBPUSD", "USDJPY"], "indicateurs": [indicateur(SUIT)]})
@@ -319,6 +381,27 @@ async def test_le_calendrier_saute_les_fermetures(monde, terminal, broker):  # n
         await scanner.replay.pas(MIDI * 1000, "1h", 1, "")
 
 
+async def test_un_pas_demande_par_une_page_passe_devant_le_scanner(monde, broker, monkeypatch):  # noqa: F811
+    scanner, entre, pressees = monde(), broker.entre, []
+    scanner.regle({"actifs": ["EURUSD"], "indicateurs": [indicateur()]})
+
+    async def note(*quoi):
+        pressees.append(PRESSEE.get())
+        return await entre(*quoi)
+
+    monkeypatch.setattr(broker, "entre", note)
+
+    async def pas(page, jours):
+        PRESSEE.set(page)
+        pressees.clear()
+        await scanner.replay.pas(int(time.time() - jours * JOUR) * 1000, "1h", 1, "EURUSD")
+        return set(pressees)
+
+    # La lecture part d'un autre fil : elle sait quand même pour qui elle est.
+    assert await asyncio.create_task(pas(True, 60)) == {True}
+    assert await asyncio.create_task(pas(False, 200)) == {False}
+
+
 async def test_une_lecture_ratee_ne_se_garde_pas(monde, broker, monkeypatch):  # noqa: F811
     scanner, rate = monde(), {"reste": 2}
     vraie = broker.entre
@@ -347,11 +430,11 @@ async def test_le_direct_cede_la_place_puis_la_reprend(monde, monkeypatch):  # n
     await attend(lambda: scanner._places["fixe", "EURUSD", "1h"].releve)
     await tableau(scanner, MIDI)
     await attend(lambda: scanner._poste.moteur is None)
-    assert scanner.replay.poste.moteur is not None
+    assert any(poste.moteur for poste in scanner.replay.postes)
     # Plus personne ne regarde le passé.
     scanner.replay._vu -= 700
     scanner.replay._reveil.set()
-    await attend(lambda: scanner.replay.poste.moteur is None)
+    await attend(lambda: not any(poste.moteur for poste in scanner.replay.postes))
     assert not scanner.replay.actif and not scanner.replay._faits and not scanner.replay.archive._bandes
 
 

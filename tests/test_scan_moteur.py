@@ -73,6 +73,101 @@ def test_les_zones_lignes_et_etiquettes_du_graphique(marche):  # noqa: F811
     assert court["zones"] and not (court["signals"] or court["plots"] or court["lines"] or court["labels"])
 
 
+def dernier_contact(vraies, zone, sens):
+    """L'âge du dernier contact avec une zone où le prix est entré du bon côté, en suivant les bougies une à une."""
+    trouve, venu_de = None, ""
+    for age in range(zone["from"], -1, -1):
+        _, _, haut, bas = vraies[len(vraies) - 1 - age][:4]
+        if bas > zone["top"]:
+            venu_de = "achat"
+        elif haut < zone["bottom"]:
+            venu_de = "vente"
+        elif venu_de == sens:
+            trouve = age
+    return trouve
+
+
+CADRES = '''//@version=6
+indicator("Cadres", overlay = true, max_boxes_count = 200)
+if barstate.islast
+    for i = 1 to 60
+        box.new(bar_index - i * 3, close[i * 3] + 0.0002 * (i % 5) + 0.000003, bar_index, close[i * 3] - 0.000003, text = "Zone")
+'''
+
+
+def test_le_dernier_contact_avec_une_zone_est_celui_des_bougies(marche):  # noqa: F811
+    regle = criteres.propre({"genre": "zone", "camp": "position", "fenetre": 8})
+    touchees, epargnees = {"achat": 0, "vente": 0}, {"achat": 0, "vente": 0}
+    for _ in range(12):
+        marche.t += 3 * 3600 + 1400  # à chaque fois une autre bougie en cours, plus ou moins avancée
+        for en_cours in (True, False):
+            lu, vraies = scan(marche, CADRES, forming=en_cours, only=sorted(criteres.parties(regle))), bougies(marche, 600)
+            vraies = vraies if en_cours else vraies[:-1]
+            assert lu["forming"] == en_cours and lu["ranges"][0] == list(vraies[-1][2:5])
+            for sens, zones in criteres.zones_du_critere(regle, lu).items():
+                assert len(zones) == 60
+                for zone in zones:
+                    age = dernier_contact(vraies, zone, sens)
+                    depuis = None if age is None else age - en_cours
+                    attendu = depuis if depuis is not None and depuis < 8 else None
+                    assert zone["touchee"] == attendu, (sens, zone)
+                    (epargnees if attendu is None else touchees)[sens] += 1
+    assert min(*touchees.values(), *epargnees.values()) > 50, (touchees, epargnees)
+
+
+def visites_suivies(vraies, zone, sens):
+    """Les visites d'une zone par le bon côté, en suivant les bougies une à une depuis sa naissance : pour chacune,
+    l'âge de sa dernière bougie, et celui de la dernière qui a touché le milieu."""
+    visites, venu, dedans = [], False, False
+    for age in range(zone["from"], -1, -1):
+        _, _, haut, bas = vraies[len(vraies) - 1 - age][:4]
+        cote = "achat" if bas > zone["top"] else "vente" if haut < zone["bottom"] else ""
+        if cote:
+            visites, venu, dedans = visites if cote == sens else [], cote == sens, False
+        elif venu:
+            milieu = (zone["top"] + zone["bottom"]) / 2
+            visites = visites if dedans else [*visites, (age, None)]
+            touche = bas <= milieu + 1e-9 if sens == "achat" else haut >= milieu - 1e-9  # souvent un cours exact
+            visites[-1], dedans = (age, age if touche else visites[-1][1]), True
+    return visites
+
+
+def test_le_milieu_d_une_zone_deja_touche_est_celui_des_bougies(marche):  # noqa: F811
+    vues = {}
+    for _ in range(12):
+        marche.t += 3 * 3600 + 1400
+        for en_cours in (True, False):
+            lu, vraies = scan(marche, CADRES, forming=en_cours, only=["history", "zones"]), bougies(marche, 600)
+            vraies = vraies if en_cours else vraies[:-1]
+            for milieu in ("avant", "jamais"):
+                regle = criteres.propre({"genre": "zone", "camp": "position", "fenetre": 8, "milieu": milieu})
+                assert criteres.parties(regle) == {"history", "zones"}
+                for sens, zones in criteres.zones_du_critere(regle, lu).items():
+                    assert len(zones) == 60
+                    for zone in zones:
+                        visites = visites_suivies(vraies, zone, sens)
+                        if milieu == "avant" and visites and visites[-1][0] - en_cours < 8:
+                            visites.pop()  # celle d'où part le set-up
+                        attendu = next((touche - en_cours for _, touche in reversed(visites) if touche is not None), None)
+                        assert zone["entamee"] == attendu, (milieu, sens, zone)
+                        cas = milieu, sens, attendu is None
+                        vues[cas] = vues.get(cas, 0) + 1
+    assert len(vues) == 8 and min(vues.values()) > 50, vues
+
+
+def test_toutes_les_bougies_du_calcul_seulement_si_elles_servent(marche):  # noqa: F811
+    vraies = [list(b[2:5]) for b in reversed(bougies(marche, 600))]
+    assert scan(marche, CADRES, only=["zones"])["ranges"] == []
+    assert scan(marche, CADRES, only=["plots", "zones"])["ranges"] == vraies[:301]
+    assert scan(marche, CADRES, only=["history", "zones"])["ranges"] == vraies
+    scripts = {"c": {"source": CADRES, "inputs": {}}}
+    marche.moteur.demande({"op": "watch", "scripts": scripts, "places": [["c", "EURUSD", "1h"]]})
+    for _ in range(3):  # un script gardé en vie les donne aussi, les nouvelles comprises
+        lu = scan(marche, script="c", garde=True, only=["history", "zones"])
+        assert lu["ranges"] == [list(b[2:5]) for b in reversed(bougies(marche, lu["bars"]))]
+        marche.t += 5 * 3600
+
+
 def test_un_script_garde_en_vie_dit_la_meme_chose_qu_un_script_neuf(marche):  # noqa: F811
     divergence = modeles.source("divergence_rsi")
     scripts = {"d": {"source": divergence, "inputs": {}}, "z": {"source": modeles.source("order_blocks"), "inputs": {}}}

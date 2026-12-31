@@ -11,11 +11,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import re
 import struct
 import time
 import types
+from collections import deque
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -51,6 +54,11 @@ PLIAGE = {
     "M12": ("M1", 12), "M20": ("M5", 20), "H2": ("H1", 120), "H3": ("H1", 180), "H6": ("H1", 360),
     "H8": ("H4", 480), "H12": ("H4", 720),
 }
+# Celles-là, il les sert, mais met 2 à 3 s à la première lecture de chacune. Pliées à partir d'une unité
+# que les graphiques lisent de toute façon, elles sont les mêmes au prix et au volume près.
+RACCOURCIS = {"H1": ("M30", 60), "H4": ("M30", 240), "W1": ("D1", 10080)}
+# Au-delà, plier demande plus de lectures que d'attendre l'unité elle-même.
+RACCOURCI_MAX = 20_000
 DEVISES = {
     "USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD", "SGD", "HKD", "NOK", "SEK", "DKK", "PLN",
     "CZK", "HUF", "TRY", "ZAR", "MXN", "CNH", "THB", "ILS", "XAU", "XAG", "XPT", "XPD", "BTC", "ETH",
@@ -58,6 +66,14 @@ DEVISES = {
 # Le serveur du broker est souvent en avance sur l'heure UTC : on demande toujours assez loin.
 AVANCE_S = 16 * 3600
 MAX_BOUGIES = 60_000
+# Vrai pendant qu'une page attend la réponse. Le scanner et les alertes, eux, ont le temps.
+PRESSEE: ContextVar[bool] = ContextVar("pressee", default=False)
+# Un graphique qui s'ouvre demande ses séries l'une après l'autre : le temps qu'il demande la suivante.
+REPIT_S = 0.5
+# Même quand des graphiques chargent sans cesse, le scanner et les alertes n'attendent pas plus.
+PATIENCE_S = 20.0
+# Le broker peut encore corriger une bougie juste après sa clôture : les dernières se relisent.
+RELUES = 3
 # Une bougie : heure, ouverture, haut, bas, clôture, volume en ticks, spread, et parfois volume réel.
 FORMATS = (struct.Struct("<i4dqi"), struct.Struct("<i4dqiq"))
 
@@ -86,6 +102,76 @@ class Serie:
     verrou: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
+class Guichet:
+    """Une lecture de bougies à la fois, comme le veut le terminal web, et celles des pages d'abord. La
+    première lecture d'une série prend 2 à 3 secondes au broker, les suivantes 50 ms : un graphique
+    attendrait sinon derrière toutes celles que le scanner fait au démarrage."""
+
+    def __init__(self) -> None:
+        self._occupe = False
+        # Ceux qui attendent leur tour, et depuis quand.
+        self._pages: deque[tuple[float, asyncio.Future]] = deque()
+        self._fond: deque[tuple[float, asyncio.Future]] = deque()
+        self._chargements = 0
+        self._calme = 0.0
+        self._reveil: asyncio.TimerHandle | None = None
+
+    async def __aenter__(self) -> None:
+        boucle = asyncio.get_running_loop()
+        place = boucle.create_future()
+        (self._pages if PRESSEE.get() else self._fond).append((boucle.time(), place))
+        self._appelle()
+        try:
+            await place
+        except asyncio.CancelledError:
+            if not place.cancelled():  # son tour venait d'arriver
+                self._rend()
+            raise
+
+    async def __aexit__(self, *_) -> None:
+        self._rend()
+
+    @contextlib.contextmanager
+    def chargement(self, charge: bool):
+        """Un graphique charge ses séries l'une après l'autre : le reste patiente jusqu'à la dernière."""
+        self._chargements += charge
+        try:
+            yield
+        finally:
+            self._chargements -= charge
+            if charge:
+                self._calme = asyncio.get_running_loop().time() + REPIT_S
+                self._appelle()
+
+    def _rend(self) -> None:
+        self._occupe = False
+        self._appelle()
+
+    def _appelle(self) -> None:
+        """Donne la place libre à qui doit l'avoir."""
+        if self._occupe:
+            return
+        for file in (self._pages, self._fond):
+            while file and file[0][1].done():  # il n'attend plus
+                file.popleft()
+        boucle = asyncio.get_running_loop()
+        maintenant = boucle.time()
+        file = self._pages
+        if self._fond and (not file or maintenant - self._fond[0][0] > PATIENCE_S):
+            file = self._fond
+            if maintenant - file[0][0] <= PATIENCE_S and (self._chargements or self._calme > maintenant):
+                if self._reveil is None and not self._chargements:
+                    self._reveil = boucle.call_at(self._calme, self._reprend)
+                return
+        if file:
+            self._occupe = True
+            file.popleft()[1].set_result(None)
+
+    def _reprend(self) -> None:
+        self._reveil = None
+        self._appelle()
+
+
 @dataclass
 class Prix:
     temps: int
@@ -100,6 +186,11 @@ def paire(nom: str) -> tuple[str, str]:
     return (base, cotation) if base in DEVISES and cotation in DEVISES else ("", "")
 
 
+def volume(lu: int) -> int:
+    """Une vieille histoire en a d'absurdes, tirés au hasard sur 64 bits : aucun ne se garde."""
+    return lu if 0 <= lu < 1 << 53 else 0
+
+
 def decode(corps: bytes, de: int, a: int) -> list[Bougie]:
     """Les bougies d'une réponse. Deux formats existent et la longueur ne suffit pas toujours à les
     distinguer (6 longues font 7 courtes) : on garde celui dont les heures et les prix se tiennent."""
@@ -112,10 +203,13 @@ def decode(corps: bytes, de: int, a: int) -> list[Bougie]:
         heures = [ligne[0] for ligne in lignes]
         if any(b <= a_ for a_, b in zip(heures, heures[1:])) or heures[0] < de - 31 * 86400 or heures[-1] > a + 31 * 86400:
             continue
-        if any(not (0 < bas <= min(o, c) and max(o, c) <= haut) for _, o, haut, bas, c, *_ in lignes):
+        # Une vieille histoire a quelques bougies abîmées : elles se réparent, ou se sautent.
+        if sum(0 < bas <= min(o, c) and max(o, c) <= haut for _, o, haut, bas, c, *_ in lignes) < 0.9 * len(lignes):
             continue
         return [
-            (t, o, h, b, c, max(v, 0), max(reste[1], 0) if len(reste) > 1 else 0) for t, o, h, b, c, v, *reste in lignes
+            (t, o, max(o, h, c), min(o, b, c), c, volume(v), volume(reste[1]) if len(reste) > 1 else 0)
+            for t, o, h, b, c, v, *reste in lignes
+            if all(0 < prix < math.inf for prix in (o, h, b, c))
         ]
     raise Refus("Le broker a envoyé des bougies dans un format inconnu.")
 
@@ -152,6 +246,7 @@ class Broker:
         # Ceux que le scanner écoute : leurs prix arrivent sans qu'une page les ait demandés.
         self._ecoutes: set[str] = set()
         self._abonnement = asyncio.Lock()
+        self._guichet = Guichet()
         self._ecoute: list[Callable[[str, Prix], None]] = []
         self._veille: asyncio.Task | None = None
         # La dernière fois que le broker a donné quelque chose de frais.
@@ -410,21 +505,37 @@ class Broker:
         if nom not in self.symboles:
             return []
         nombre = max(1, min(int(nombre), MAX_BOUGIES))
-        if unite in PLIAGE:
-            source, minutes = PLIAGE[unite]
-            facteur = minutes // MINUTES[source]
-            fines = await self.bougies(nom, source, (nombre + 1) * facteur, None if jusqua is None else jusqua + minutes * 60 - 1)
-            return [b for b in plie(fines, minutes * 60) if jusqua is None or b[0] <= jusqua][-nombre:]
+        if pliage := self._pliage(nom, unite, nombre):
+            source, minutes = pliage
+            combien = (nombre + 1) * minutes // MINUTES[source]
+            # Jusqu'à la dernière seconde de la bougie où tombe `jusqua`.
+            fin = None if jusqua is None else ouverture(jusqua, minutes * 60) + minutes * 60 - 1
+            fines = await self.bougies(nom, source, combien, fin)
+            pliees = [b for b in plie(fines, minutes * 60) if jusqua is None or b[0] <= jusqua]
+            # L'unité plus fine remonte parfois moins loin que celle demandée, que le broker sert alors. Les
+            # jours et les semaines d'un actif, eux, commencent ensemble.
+            if unite in PLIAGE or len(pliees) > nombre or source == "D1" and len(fines) < combien:
+                return pliees[-nombre:]
         if unite not in MINUTES:
             raise Refus(f"Unité de temps inconnue : {unite}")
         serie = self._series.setdefault((nom, unite), Serie())
         async with serie.verrou:
-            await self._rafraichit(nom, unite, serie)
-            await self._remonte(nom, unite, serie, nombre, jusqua)
+            with self._guichet.chargement(PRESSEE.get() and nombre >= 100):
+                # Les bougies d'une date passée ne changent plus : inutile de relire la fin de la série.
+                if jusqua is None or not serie.bougies or serie.bougies[-1][0] <= jusqua + RELUES * MINUTES[unite] * 60:
+                    await self._rafraichit(nom, unite, serie)
+                await self._remonte(nom, unite, serie, nombre, jusqua)
         liste = serie.bougies
         if jusqua is not None:
             liste = [b for b in liste if b[0] <= jusqua]
         return liste[-nombre:]
+
+    def _pliage(self, nom: str, unite: str, nombre: int) -> tuple[str, int] | None:
+        """L'unité plus fine d'où tirer celle-ci, et sa durée en minutes ; rien s'il faut la lire elle-même."""
+        raccourci = RACCOURCIS.get(unite)
+        if raccourci and ((nom, unite) in self._series or nombre * raccourci[1] > RACCOURCI_MAX * MINUTES[raccourci[0]]):
+            raccourci = None
+        return PLIAGE.get(unite) or raccourci
 
     async def parcourt(self, nom: str, unite: str, nombre: int, depuis: int | None = None) -> list[Bougie]:
         """Comme `bougies`, sans rien garder : le scanner lit des dizaines de symboles et son moteur a
@@ -432,11 +543,13 @@ class Broker:
         self._exige()
         if nom not in self.symboles:
             return []
-        if unite in PLIAGE:
-            source, minutes = PLIAGE[unite]
-            facteur = minutes // MINUTES[source]
-            fines = await self.parcourt(nom, source, (nombre + 1) * facteur, depuis)
-            return plie(fines, minutes * 60)[-nombre:]
+        if pliage := self._pliage(nom, unite, nombre):
+            source, minutes = pliage
+            combien = (nombre + 1) * minutes // MINUTES[source]
+            fines = await self.parcourt(nom, source, combien, depuis)
+            pliees = plie(fines, minutes * 60)
+            if unite in PLIAGE or depuis is not None or len(pliees) > nombre or source == "D1" and len(fines) < combien:
+                return pliees[-nombre:]
         if unite not in MINUTES:
             raise Refus(f"Unité de temps inconnue : {unite}")
         gardee = self._series.get((nom, unite))
@@ -457,7 +570,19 @@ class Broker:
         """Les bougies ouvertes entre deux heures du serveur, sans rien garder : le backtest du scanner
         lit loin dans le passé."""
         self._exige()
-        return await self._lit(nom, unite, de, a) if nom in self.symboles else []
+        if nom not in self.symboles:
+            return []
+        if unite in RACCOURCIS:
+            source, minutes = RACCOURCIS[unite]
+            duree = minutes * 60
+            debut, fin = ouverture(de - 1, duree) + duree, ouverture(a, duree) + duree - 1
+            if debut > fin:
+                return []  # aucune ne s'ouvre entre les deux
+            if fin - debut <= RACCOURCI_MAX * MINUTES[source] * 60:
+                fines = await self._lit(nom, source, debut, fin)
+                if source == "D1" or fines and fines[0][0] < debut + 10 * 86400:
+                    return plie(fines, duree)
+        return await self._lit(nom, unite, de, a)
 
     def heure(self) -> float:
         """L'heure du serveur du broker, jamais en avance sur la vraie : tant qu'aucun prix ne l'a dite,
@@ -472,7 +597,8 @@ class Broker:
         depart = max(0, de)
         for _ in range(60):
             try:
-                corps = await client.get_rates_raw(nom, MINUTES[unite], depart, min(a, 2**31 - 1))
+                async with self._guichet:
+                    corps = await client.get_rates_raw(nom, MINUTES[unite], depart, min(a, 2**31 - 1))
             except PyMT5Error as erreur:
                 raise Refus(f"Le broker n'a pas donné les bougies de {nom} : {erreur}") from erreur
             self._vu()
@@ -494,7 +620,7 @@ class Broker:
             return
         fin = int(time.time()) + AVANCE_S
         duree = MINUTES[unite] * 60
-        debut = serie.bougies[-1][0] - 3 * duree if serie.bougies else fin - AVANCE_S - max(500 * duree, 5 * 86400)
+        debut = serie.bougies[-1][0] - RELUES * duree if serie.bougies else fin - AVANCE_S - max(500 * duree, 5 * 86400)
         nouvelles = await self._lit(nom, unite, debut, fin)
         if nouvelles:
             serie.bougies = [b for b in serie.bougies if b[0] < nouvelles[0][0]] + nouvelles
@@ -521,11 +647,17 @@ class Broker:
                     serie.debut_atteint = True
 
 
+def ouverture(t: int, duree: int) -> int:
+    """Quand s'ouvre la bougie de `duree` secondes où tombe cette heure du serveur du broker."""
+    recul = 4 * 86400 if duree == 7 * 86400 else 0  # les semaines de MetaTrader s'ouvrent le dimanche
+    return t - (t + recul) % duree
+
+
 def plie(bougies: list[Bougie], duree: int) -> list[Bougie]:
     """Regroupe des bougies fines en bougies de `duree` secondes, sur l'horloge du broker."""
     pliees: list[Bougie] = []
     for t, o, h, b, c, v, r in bougies:
-        debut = t - t % duree
+        debut = ouverture(t, duree)
         if pliees and pliees[-1][0] == debut:
             _, o0, h0, b0, _, v0, r0 = pliees[-1]
             pliees[-1] = (debut, o0, max(h0, h), min(b0, b), c, v0 + v, r0 + r)

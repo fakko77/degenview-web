@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import criteres
+
 DOSSIER = Path(__file__).resolve().parent / "indicateurs"
 
 
@@ -37,7 +39,7 @@ MODELES = (
         "supports_resistances", "Supports et résistances",
         "Les zones où le prix a fait demi-tour plusieurs fois.",
         [("Zone de support ou résistance", 30, {
-            "genre": "zone", "camp": "mots", "distance": 0.25, "approche": 1.5,
+            "genre": "zone", "camp": "mots", "distance": 0.25, "approche": 1.5, "fenetre": 8,
             "achat": {"mots": ["Support"]}, "vente": {"mots": ["Résistance"]},
         })],
     ),
@@ -45,7 +47,7 @@ MODELES = (
         "order_blocks", "Order blocks et breakers",
         "La dernière bougie contraire avant une cassure de structure, et les order blocks traversés.",
         [("Order block ou breaker", 30, {
-            "genre": "zone", "camp": "mots", "distance": 0.25, "approche": 1.5,
+            "genre": "zone", "camp": "mots", "distance": 0.25, "approche": 1.5, "fenetre": 8,
             "achat": {"mots": ["OB haussier", "Breaker haussier"]}, "vente": {"mots": ["OB baissier", "Breaker baissier"]},
         })],
     ),
@@ -92,7 +94,8 @@ def catalogue() -> list[dict]:
     return [
         {
             "cle": cle, "nom": nom, "description": description,
-            "criteres": [{"nom": n, "poids": poids, "regle": regle} for n, poids, regle in criteres],
+            # Complétées : la page attend toutes les clés d'une règle.
+            "criteres": [{"nom": n, "poids": poids, "regle": criteres.propre(regle)} for n, poids, regle in siens],
         }
-        for cle, nom, description, criteres in MODELES
+        for cle, nom, description, siens in MODELES
     ]
