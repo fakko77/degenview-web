@@ -223,9 +223,9 @@ def test_le_module_livre_seulement_compresse(monde, tmp_path):
         assert c.get("/..%2fd/cle").status_code == 404
 
 
-@pytest.mark.parametrize("nom", ["dvWebOuvre", "dvWebEtat", "dvWebScanner", "dvWebReplay"])
+@pytest.mark.parametrize("nom", ["dvWebOuvre", "dvWebEtat", "dvWebScanner", "dvWebReplay", "dvWebTelecharge"])
 def test_la_page_a_ce_que_demande_l_application_livree(nom):
-    """L'application les cherche par leur nom : sans eux, l'éclair ou le radar de sa barre ne feraient rien."""
+    """L'application les cherche par leur nom : sans eux, l'éclair, le radar ou « Download image » ne feraient rien."""
     site = Path(__file__).parents[1] / "site"
     dossier = site / json.loads((site / "version.json").read_text("utf-8"))["dossier"]
     assert nom.encode() in gzip.decompress((dossier / "degenview_web_app_bg.wasm.gz").read_bytes())

@@ -205,6 +205,13 @@ $("vers-scanner").onclick = (evenement) => {
   versScanner();
 };
 
+// « Download image » de DegenView : une page n'écrit dans aucun dossier, c'est le navigateur qui enregistre.
+globalThis.dvWebTelecharge = (nom, png) => {
+  const lien = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([png], { type: "image/png" })), download: nom });
+  lien.click();
+  setTimeout(() => URL.revokeObjectURL(lien.href), 60_000);
+};
+
 // --- broker ------------------------------------------------------------------------------------
 
 // Lu par DegenView, qui colore le point de son bouton.
