@@ -33,7 +33,7 @@ de dessin à plusieurs variantes ouvre sa liste.
 
 ## Scanner de set-ups
 
-La page `/scanner` (bouton éclair, « Scanner de set-ups ») fait tourner des indicateurs Pine sur les
+La page `/scanner` (bouton radar, à côté du bouton éclair) fait tourner des indicateurs Pine sur les
 actifs que tu choisis. Elle montre pour chacun une note en %, les critères validés, en formation et
 manquants, et un bouton pour ouvrir l'actif dans DegenView. Pendant un replay, le tableau suit sa date et
 montre ce que le scan aurait dit à ce moment-là.

@@ -188,14 +188,21 @@ addEventListener("pagehide", () => {
   annonce("parti");
   laisse("sessionStorage", "degenview.scripts", degenview && scripts());
 });
-$("vers-scanner").onclick = (evenement) => {
-  // Sur téléphone et dans l'application installée, il n'y a qu'une page : le lien la remplace.
-  if (matchMedia("(pointer: coarse)").matches || installe || evenement.ctrlKey || evenement.metaKey || evenement.shiftKey) return;
-  evenement.preventDefault();
-  ferme();
+// Le bouton radar de la barre de DegenView et le lien du panneau.
+function versScanner() {
+  if (!$("panneau").hidden) ferme();
+  // Sur téléphone et dans l'application installée, il n'y a qu'une page : celle du scanner la remplace.
+  if (matchMedia("(pointer: coarse)").matches || installe) return location.assign("/scanner");
   const fenetre = globalThis.open("", "degenview-scanner");
-  if (fenetre?.location.pathname === "/scanner") fenetre.focus();
-  else if (fenetre) fenetre.location.href = "/scanner";
+  if (!fenetre) location.assign("/scanner"); // fenêtre refusée par le navigateur
+  else if (fenetre.location.pathname === "/scanner") fenetre.focus();
+  else fenetre.location.href = "/scanner";
+}
+globalThis.dvWebScanner = versScanner;
+$("vers-scanner").onclick = (evenement) => {
+  if (evenement.ctrlKey || evenement.metaKey || evenement.shiftKey) return;
+  evenement.preventDefault();
+  versScanner();
 };
 
 // --- broker ------------------------------------------------------------------------------------

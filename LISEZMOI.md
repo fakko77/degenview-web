@@ -89,8 +89,8 @@ L'onglet Alertes du panneau montre ce qu'il surveille et les derniers signaux.
 
 ## Scanner de set-ups
 
-Bouton éclair, puis « Scanner de set-ups » (ou l'adresse du site suivie de `/scanner`). Pour chaque
-actif, le tableau montre :
+Bouton radar, en haut à droite à côté de l'éclair, sur ordinateur comme sur téléphone (ou l'adresse du
+site suivie de `/scanner`). Pour chaque actif, le tableau montre :
 
 - **la note** : la part des critères remplis, chacun compté avec son poids. Elle dit où en est le
   set-up, pas ses chances de gagner ;
